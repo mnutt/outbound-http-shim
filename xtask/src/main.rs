@@ -89,36 +89,6 @@ fn package(root: &Path, keyring: PathBuf) -> Result<()> {
     }
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(stage.join("tmp"), fs::Permissions::from_mode(0o1777))?;
-    // Reuse the existing release manifest, including icons and author proof.
-    // Only the source map changes: no files outside the staged tree are packaged.
-    let definition = fs::read_to_string(root.join(".sandstorm/compat-pkgdef.capnp"))?;
-    let prefix = definition
-        .split("  sourceMap =")
-        .next()
-        .ok_or("missing source map")?;
-    let command = definition
-        .split("const command :")
-        .nth(1)
-        .ok_or("missing launch command")?;
-    let definition = format!("{prefix}  sourceMap = (searchPath = [(sourcePath = \"stage\")]),\n  alwaysInclude = [\".\"],\n);\nconst command :{command}");
-    fs::write(work.join("package.capnp"), definition)?;
-    for name in [
-        "metadata.capnp",
-        "description.md",
-        "changelog.md",
-        "author-signature.pgp",
-        "author-public-keyring.gpg",
-    ] {
-        fs::copy(root.join(".sandstorm").join(name), work.join(name))?;
-    }
-    let assets = work.join("assets");
-    fs::create_dir_all(&assets)?;
-    for entry in fs::read_dir(root.join(".sandstorm/assets"))? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            fs::copy(entry.path(), assets.join(entry.file_name()))?;
-        }
-    }
     validate(root)?;
     let temporary = root.join("build/outbound-http-shim.pending.spk");
     run(Command::new("spk")
@@ -126,7 +96,10 @@ fn package(root: &Path, keyring: PathBuf) -> Result<()> {
         .arg("--keyring")
         .arg(keyring)
         .arg("--pkg-def")
-        .arg(format!("{}:pkgdef", work.join("package.capnp").display()))
+        .arg(format!(
+            "{}:pkgdef",
+            root.join(".sandstorm/host-pkgdef.capnp").display()
+        ))
         .arg(&temporary))?;
     run(Command::new("spk")
         .args(["verify", "--details"])
