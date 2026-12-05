@@ -14,7 +14,7 @@ const pkgdef :Spk.PackageDefinition = (
 );
 const command :Spk.Manifest.Command = (
   argv = ["/bin/bash", "/opt/app/.sandstorm/launcher.sh"],
-  environ = [(key = "SHIM_ALLOW_UNVERIFIED_NETWORK", value = "1"),(key = "PATH", value = "/usr/bin:/bin")],
+  environ = [(key = "PATH", value = "/usr/bin:/bin")],
 );
 
 const appId :Text = "5ag1rj66rdy7s2s8jjja94tgdktr1ff7dwwmymw5g42pep7fq4kh";

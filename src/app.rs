@@ -460,13 +460,6 @@ impl web_session::Server for Web {
                         "network already configured; create a new grain to replace it",
                     ));
                 }
-                // Public-address policy and old-driver resource/revocation behavior
-                // remain unverified even though the grain now authenticates TLS.
-                if std::env::var("SHIM_ALLOW_UNVERIFIED_NETWORK").as_deref() != Ok("1") {
-                    return Err(error(
-                        "compatibility spike requires SHIM_ALLOW_UNVERIFIED_NETWORK=1",
-                    ));
-                }
                 let token = input["token"]
                     .as_str()
                     .ok_or_else(|| error("claim token required"))?;

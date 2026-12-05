@@ -48,8 +48,7 @@ const pkgdef :Spk.PackageDefinition = (
     appMarketingVersion = (defaultText = "fixture"), continueCommand = .command,
     actions = [(title = (defaultText = "New fixture connector"), command = .command)]),
   sourceMap = (searchPath = [(sourcePath = "stage"), (sourcePath = "/", hidePaths = ["home","tmp","opt","proc","sys","etc/passwd","etc/hosts","etc/resolv.conf"])]));
-const command :Spk.Manifest.Command = (argv = ["/opt/fixture/shim"],
-  environ = [(key = "SHIM_ALLOW_UNVERIFIED_NETWORK", value = "1")]);
+const command :Spk.Manifest.Command = (argv = ["/opt/fixture/shim"]);
 MANIFEST
 cd "$work"
 spk dev --pkg-def=pkgdef.capnp:pkgdef

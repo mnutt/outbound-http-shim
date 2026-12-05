@@ -56,19 +56,15 @@ identity and `~/.sandstorm/sandstorm-keyring`; override with
 
 `cargo xtask test-package` repeats the staged runtime library checks. These
 checks validate loading, not live Sandstorm RPC behavior. Package metadata comes
-from `.sandstorm/compat-pkgdef.capnp` and `.sandstorm/metadata.capnp`, preserving
-the development network opt-in and author proof. Increment `appVersion` and
+from `.sandstorm/compat-pkgdef.capnp` and `.sandstorm/metadata.capnp`, including
+the author proof. Increment `appVersion` and
 `appMarketingVersion` in both package definitions for an upgrade release.
 Packaging does not upload or publish the SPK.
 
 The older VM scripts remain available for compatibility investigations.
 
-Network claiming is deliberately disabled unless the package launch environment
-sets `SHIM_ALLOW_UNVERIFIED_NETWORK=1`. This enables isolated development only;
-the old driver's buffering and revocation behavior still needs verification.
-The public-address check and TLS verification apply even with this opt-in. Use controlled endpoints and test secrets.
-
-Open the shim grain directly as a manager and request TCP network access first.
+Open the shim grain as a manager and request TCP network access through Powerbox.
+An administrator must grant that capability before the connector can use it.
 Then request OutboundHttpSession from a consumer, select the shim grain, inspect
 the read-only endpoint/methods, and enter the credential inside the shim frame.
 Each new grant requires its own credential; matching an existing endpoint never

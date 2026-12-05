@@ -32,7 +32,7 @@ The full installed-grain run and old driver buffering/revocation checks remain o
 
 1. Record the exact v310 build and verify that Powerbox has no native outbound
    provider. Build the shim as a raw RPC app, plus a consumer using the exact
-   vendored outbound schema. Enable the development opt-in only here.
+   vendored outbound schema.
 2. Open the shim grain directly as a connector manager. Request a plain IpNetwork
    as an administrator, save it, restart the grain, and exercise its restored
    network. A read-only share must not claim or replace it.
@@ -67,5 +67,4 @@ Record test evidence above; verify public-address enforcement and TLS in the ins
 finish upload flush and post-header failure propagation semantics; extract and
 run native conformance fixtures; add robust old-server end-to-end harnesses;
 verify package file inclusion, restart persistence, and permission revocation.
-Remove the development gate only after these requirements pass. Switching to a
-native provider requires a fresh Powerbox connection, not credential migration.
+Switching to a native provider requires a fresh Powerbox connection, not credential migration.

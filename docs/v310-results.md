@@ -68,8 +68,8 @@ parity. No paid-provider credentials were used.
   Auto-updates are disabled. Port 6090 on the host was already occupied; early
   browser observations there were discarded and are not included as evidence.
 - Shim uses raw supervisor RPC, not the HTTP bridge. Test-only package definition:
-  `.sandstorm/compat-pkgdef.capnp`, enabling `SHIM_ALLOW_UNVERIFIED_NETWORK=1`.
-  Normal package definition leaves that development gate disabled.
+  `.sandstorm/compat-pkgdef.capnp`, which at the time enabled a development-only
+  network claim flag. The shim has since removed that flag.
 
 ## Live supervisor and Powerbox observations
 
