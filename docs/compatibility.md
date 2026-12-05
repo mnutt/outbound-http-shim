@@ -51,7 +51,7 @@ The full installed-grain run and old driver buffering/revocation checks remain o
    and rebinding. The transport must enforce destination policy at connection
    time; a separate DNS pre-check is insufficient. Resolve this before release.
 7. Save two independent grants. Revoke one during an active response; new calls
-   and restores must fail while the other grant works. Revoke manager permission
+   through both existing and restored sessions must fail while the other grant works. Revoke manager permission
    and upstream network authority, including already-derived TCP capabilities,
    and record exactly which active operations stop.
 8. Test cancellation by releasing the request stream, dropping getResponse calls,

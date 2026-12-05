@@ -236,3 +236,12 @@ and a dummy bearer token. Use separate grants for the truncate and hold paths.
 The consumer needs to handle an unusable saved capability gracefully. The
 gateway UI's saved connection status alone does not demonstrate successful
 restoration.
+
+### Revoked-session compatibility check
+
+After a cold start of the same v310 VM and grains, the unchanged gateway used
+the saved revoked connection against the updated shim. The gateway returned
+HTTP 500 with the shim's message “Grant revoked. Reconnect the provider.”
+The connector's request count for that grant stayed at two. The independent
+saved connection returned HTTP 200 with the response.completed event. The
+fixture and both dev mounts were shut down after the check.

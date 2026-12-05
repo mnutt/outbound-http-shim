@@ -129,6 +129,8 @@ mode metadata fails closed.
 - Raw RPC decoding has a traversal bound, but platform/RPC outstanding-call
   limits and per-grant fairness still require hardening.
 
-Revoking a grant cancels its active operations and prevents restoration. It does
+Revoking a grant cancels its active operations and erases its stored credential.
+Restoring a known revoked ID returns a session that rejects requests and saves
+with “Grant revoked. Reconnect the provider.” Unknown IDs fail restoration. Revocation does
 not revoke the provider credential, another grant, or a credential an API echoed
 back to a consumer. Credential rotation requires a new grain in this spike.

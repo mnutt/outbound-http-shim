@@ -94,7 +94,7 @@ pub struct Grant {
 impl Grant {
     fn check(&self) -> capnp::Result<()> {
         if self.revoked.is_cancelled() {
-            Err(error("grant revoked"))
+            Err(revoked_error())
         } else {
             Ok(())
         }
@@ -110,6 +110,38 @@ impl Grant {
             .request(method, path, headers, &self.secret.borrow())
     }
 }
+// A restored, revoked object can explain the denial without retaining any grant state.
+pub(crate) struct RevokedSession;
+fn revoked_error() -> capnp::Error {
+    error("Grant revoked. Reconnect the provider.")
+}
+impl outbound::Server for RevokedSession {
+    async fn request(
+        self: Rc<Self>,
+        _: outbound::RequestParams,
+        _: outbound::RequestResults,
+    ) -> capnp::Result<()> {
+        Err(revoked_error())
+    }
+    async fn request_streaming(
+        self: Rc<Self>,
+        _: outbound::RequestStreamingParams,
+        _: outbound::RequestStreamingResults,
+    ) -> capnp::Result<()> {
+        Err(revoked_error())
+    }
+}
+impl sandstorm::grain_capnp::app_persistent::Server<capnp::text::Owned> for RevokedSession {
+    async fn save(
+        self: Rc<Self>,
+        _: sandstorm::grain_capnp::app_persistent::SaveParams<capnp::text::Owned>,
+        _: sandstorm::grain_capnp::app_persistent::SaveResults<capnp::text::Owned>,
+    ) -> capnp::Result<()> {
+        Err(revoked_error())
+    }
+}
+impl sandstorm::shim_capnp::persistent_session::Server for RevokedSession {}
+
 pub struct Session {
     pub grant: Rc<Grant>,
 }

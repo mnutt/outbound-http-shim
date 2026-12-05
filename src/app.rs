@@ -281,7 +281,10 @@ impl ui_view::Server for View {
         let mut tag = info.init_match_requests(1).get(0).init_tags(1).get(0);
         tag.set_id(outbound::Client::TYPE_ID);
         let mut display = tag.init_display_info();
-        display.reborrow().init_title().set_default_text("Outbound HTTP connection");
+        display
+            .reborrow()
+            .init_title()
+            .set_default_text("Outbound HTTP connection");
         display.init_description().set_default_text(
             "Sends HTTPS requests to the base URL you approve, using the methods and authentication selected for that connection.",
         );
@@ -345,9 +348,19 @@ impl main_view::Server<capnp::text::Owned> for View {
         mut r: main_view::RestoreResults<capnp::text::Owned>,
     ) -> capnp::Result<()> {
         let id = p.get()?.get_object_id()?.to_str()?;
-        r.get()
-            .get_cap()
-            .set_as_capability(self.state.capability(id)?.client.hook);
+        let revoked = self
+            .state
+            .disk
+            .borrow()
+            .grants
+            .get(id)
+            .is_some_and(|grant| !grant.enabled);
+        let session = if revoked {
+            capnp_rpc::new_client(crate::session::RevokedSession)
+        } else {
+            self.state.capability(id)?
+        };
+        r.get().get_cap().set_as_capability(session.client.hook);
         Ok(())
     }
     async fn drop(
@@ -628,6 +641,46 @@ mod tests {
                 assert!(restored.capability("opaque-id").is_err());
                 let reopened = State::open(api, directory.clone()).unwrap();
                 assert!(reopened.capability("opaque-id").is_err());
+                let view: main_view::Client<capnp::text::Owned> = capnp_rpc::new_client(View {
+                    state: reopened.clone(),
+                });
+                let mut restore = view.restore_request();
+                restore.get().set_object_id("opaque-id").unwrap();
+                let result = restore.send().promise.await.unwrap();
+                let session: outbound::Client =
+                    result.get().unwrap().get_cap().get_as_capability().unwrap();
+                let buffered = session
+                    .request_request()
+                    .send()
+                    .promise
+                    .await
+                    .err()
+                    .unwrap();
+                let streaming = session
+                    .request_streaming_request()
+                    .send()
+                    .promise
+                    .await
+                    .err()
+                    .unwrap();
+                let persistent: sandstorm::grain_capnp::app_persistent::Client<capnp::text::Owned> =
+                    session.client.cast_to();
+                let save = persistent
+                    .save_request()
+                    .send()
+                    .promise
+                    .await
+                    .err()
+                    .unwrap();
+                for failure in [buffered, streaming, save] {
+                    assert!(failure
+                        .to_string()
+                        .contains("Grant revoked. Reconnect the provider."));
+                }
+                assert!(reopened.live.borrow().is_empty());
+                let mut unknown = view.restore_request();
+                unknown.get().set_object_id("unknown").unwrap();
+                assert!(unknown.send().promise.await.is_err());
                 let public = std::fs::read_to_string(directory.join("state.json")).unwrap();
                 assert!(!public.contains("private-key"));
                 std::fs::remove_dir_all(directory).unwrap();
