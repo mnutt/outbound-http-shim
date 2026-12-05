@@ -255,3 +255,73 @@ access through Powerbox. Conversation Gateway used the fresh connector to list
 OpenAI models and received the expected HTTP 401 for a dummy credential. After
 a connector restart, the same grant received HTTP 401 again and its request
 count advanced from one to two. Disconnecting the test connector revoked the grant.
+
+### Installed RC1 destination policy
+
+On the local server at `sandstorm.localhost:6080`, a fresh Conversation Gateway
+grain requested a model list through the installed RC1 connector. Each negative
+case used a separate Powerbox grant and a TCP listener on the test machine at
+an ephemeral port. A direct control connection reached each listener before
+its counter was reset.
+
+| Destination literal | Shim requests | TCP connections observed | Downloaded bytes |
+| --- | ---: | ---: | ---: |
+| IPv4 loopback (127.0.0.1) | 1 | 0 | 0 |
+| IPv6 loopback (::1) | 1 | 0 | 0 |
+| Private IPv4 (192.168.1.0/24) | 1 | 0 | 0 |
+| Unique-local IPv6 (fd00::/8) | 1 | 0 | 0 |
+
+In all four cases the gateway displayed “upload stopped before flush.” The
+listener counters independently confirm that no TCP connection reached a test
+endpoint. As a positive control the same grains requested the public OpenAI
+model list with a dummy bearer token and received HTTP 401 with 253 body bytes.
+The connector was disconnected and all listeners were closed. This run covered
+IP literals and ordinary public DNS. Mixed DNS answers and rebinding are
+covered separately by the transport contract tests.
+
+### Manager permission and upstream network revocation
+
+On the local RC1 installation, an owner-issued manager share initially reported
+`manage: true`. Downgrading that share to read-only removed the management
+controls in its open session. Reopening it reported `manage: false`, while the
+owner retained management access. The temporary share was revoked after the check.
+
+On a separate fresh RC1 connector, the gateway's initial model-list request
+received HTTP 401 from the public provider using a dummy credential. After the
+admin network-capabilities screen acknowledged revocation of that connector's
+TCP capability, the next model-list request still reported provider HTTP 401.
+The connector recorded two requests and 502 downloaded bytes across the run.
+Immediate upstream revocation therefore failed this release check. The test
+connector was disconnected afterward. The duration and cause are undetermined.
+
+On the isolated stock v310 server, the admin network-capabilities page exposed
+no matching row for the dev-mounted test connector. The controlled in-flight
+TCP revocation case remains unverified there. The fixture and VM were stopped.
+
+### Source trace of the immediate upstream revocation result
+
+The local server bundle reports Sandstorm revision
+`2e3b0bf61a18986a202df902194b568bd87e5a08`. In that revision the admin
+action marks the selected saved token revoked. The core checks this flag on
+restore. For an IP network it returns a driver capability; the driver does
+not consult the saved token on each connection. On the shim side,
+`State::capability` caches the restored network client in the live grant, and
+`RequestStream::start` clones that client for each operation. A second request
+on the same live grant therefore does not cause a new upstream token check.
+This explains the observation from source; restore calls
+were not instrumented during the installed-package test.
+
+### Revocation followed by a shim restart
+
+RC1 keeps the live upstream capability per consumer grant. To invalidate those
+in-memory capabilities, the revocation flow must revoke the upstream token and
+successfully stop the shim grain. On the local RC1 installation, the baseline
+model-list request received the expected HTTP 401 and downloaded 251 bytes.
+After the admin screen acknowledged revocation, the owner's grain shutdown
+completed and the connector was reopened. The unchanged gateway made one new
+request on its saved grant. The restarted shim recorded zero downloaded bytes,
+and the gateway returned HTTP 500 (“upload stopped before flush”). The test
+connector was disconnected afterward.
+
+This exercised the two steps explicitly. Automatic orchestration in the new
+revocation UI and cancellation during a live response were not tested here.
