@@ -730,3 +730,119 @@ async fn revoking_active_response_releases_receiver_and_permit() {
         })
         .await;
 }
+
+struct SlowSink {
+    received: Rc<RefCell<Received>>,
+    resume: Rc<tokio::sync::Notify>,
+}
+
+impl byte_stream::Server for SlowSink {
+    async fn write(
+        self: Rc<Self>,
+        p: byte_stream::WriteParams,
+        _: byte_stream::WriteResults,
+    ) -> capnp::Result<()> {
+        self.received
+            .borrow_mut()
+            .bytes
+            .extend_from_slice(p.get()?.get_data()?);
+        self.resume.notified().await;
+        Ok(())
+    }
+    async fn done(
+        self: Rc<Self>,
+        _: byte_stream::DoneParams,
+        _: byte_stream::DoneResults,
+    ) -> capnp::Result<()> {
+        self.received.borrow_mut().done = true;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn slow_receiver_observes_headers_then_completion_or_truncation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for buffered in [false, true] {
+                for truncated in [false, true] {
+                    let (client, grant, _) = fixture(if truncated {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello"
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+                    });
+                    let received = Rc::new(RefCell::new(Received::default()));
+                    let resume = Rc::new(tokio::sync::Notify::new());
+                    let sink = capnp_rpc::new_client(SlowSink {
+                        received: received.clone(),
+                        resume: resume.clone(),
+                    });
+                    let stream = if buffered {
+                        let mut req = client.request_request();
+                        req.get().set_method(outbound::Method::Post);
+                        req.get().set_response_stream(sink);
+                        assert_eq!(
+                            req.send()
+                                .promise
+                                .await
+                                .unwrap()
+                                .get()
+                                .unwrap()
+                                .get_status_code(),
+                            200
+                        );
+                        None
+                    } else {
+                        let mut req = client.request_streaming_request();
+                        req.get().set_method(outbound::Method::Post);
+                        req.get().set_response_stream(sink);
+                        let stream = req
+                            .send()
+                            .promise
+                            .await
+                            .unwrap()
+                            .get()
+                            .unwrap()
+                            .get_request_stream()
+                            .unwrap();
+                        assert_eq!(
+                            stream
+                                .get_response_request()
+                                .send()
+                                .promise
+                                .await
+                                .unwrap()
+                                .get()
+                                .unwrap()
+                                .get_status_code(),
+                            200
+                        );
+                        Some(stream)
+                    };
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while received.borrow().bytes.is_empty() {
+                            tokio::task::yield_now().await;
+                        }
+                        assert_eq!(received.borrow().bytes, b"hello");
+                        assert!(!received.borrow().done);
+                        assert_eq!(grant.limit.available_permits(), 1);
+                        resume.notify_one();
+                        while grant.limit.available_permits() != 2
+                            || Rc::strong_count(&received) != 1
+                        {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(received.borrow().done, !truncated);
+                    if let Some(stream) = stream {
+                        assert_eq!(
+                            stream.get_response_request().send().promise.await.is_err(),
+                            truncated
+                        );
+                    }
+                }
+            }
+        })
+        .await;
+}

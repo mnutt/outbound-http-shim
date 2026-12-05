@@ -196,3 +196,21 @@ Versions 1 and 2 migrate by revoking all existing grants and deleting the legacy
 credential files. Network authority is retained. Consumers must reconnect and
 enter credentials again. Tests cover independent same-endpoint credentials,
 rejection of implicit reuse, revocation isolation, restart, and legacy migration.
+
+## Slow receivers and post-header failure — 2026-12-05
+
+The paused loopback receiver in `tests/compat/driver-probe.cjs` ran inside the
+isolated v310 VM using its bundled Node v14.21.4. After 2,686,976 bytes offered,
+Node returned false from the underlying socket write with 65,536 bytes queued.
+The driver returned immediately with no drain promise. These counts describe
+one run. A successful shim upload flush means the driver accepted the writes;
+the driver can still hold unsent data.
+
+The Rust contract test `slow_receiver_observes_headers_then_completion_or_truncation`
+holds a response write pending after HTTP 200 for both request methods. The
+operation retains its permit until the receiver resumes. A complete body
+receives done. A short Content-Length body releases the receiver without done
+and returns the permit. A subsequent streaming getResponse reports an error.
+The gateway's separate `streaming_rpc_delivers_headers_with_bounded_backpressure_and_requires_done`
+test also passed. These RPC fixture tests run independently of the v310
+supervisor; they do not exercise a deployed gateway-to-shim grain pair.

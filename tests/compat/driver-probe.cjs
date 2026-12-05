@@ -50,6 +50,36 @@ async function connect(network,host,port) {
     }
   }
   results.tests.numericIpv4AndIpv6SkipLookup = true;
+  // A paused TCP receiver lets us observe whether the driver propagates
+  // Node's writable high-water mark back to the RPC caller.
+  const slowServer = net.createServer(socket => {
+    socket.pause();
+    sockets.add(socket);
+  });
+  const slowPort = await listen(slowServer);
+  const slow = await connect(plain, '127.0.0.1', slowPort);
+  const socket = slow.upstream.connection;
+  const chunk = Buffer.alloc(64 * 1024);
+  const write = socket.write;
+  let needsDrain = false;
+  socket.write = function (...args) {
+    const accepted = write.apply(this, args);
+    needsDrain = !accepted;
+    return accepted;
+  };
+  let offered = 0;
+  try {
+    while (socket.writableLength === 0 && offered < 8 * 1024 * 1024) {
+      assert.strictEqual(slow.upstream.write(chunk), undefined);
+      offered += chunk.length;
+    }
+    assert(needsDrain && socket.writableLength > 0);
+    results.tests.slowReceiver = {offered, queued: socket.writableLength,
+      acknowledgedWhileDrainPending: true};
+  } finally {
+    socket.destroy();
+    slowServer.close();
+  }
   const observedSni = [];
   const server = tls.createServer({key:fs.readFileSync(certDir+'/server.key'),cert:fs.readFileSync(certDir+'/server.crt')},socket=>{
     observedSni.push(socket.servername || null); sockets.add(socket); socket.on('close',()=>sockets.delete(socket));
