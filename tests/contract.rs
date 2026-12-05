@@ -103,6 +103,9 @@ struct Peer {
     sni: Rc<RefCell<Option<String>>>,
     response: &'static [u8],
     close_notify: bool,
+    resolver: bool,
+    aaaa: Rc<RefCell<Option<&'static str>>>,
+    dials: Rc<RefCell<Vec<String>>>,
 }
 struct Network(Peer);
 struct Host(Peer);
@@ -113,10 +116,18 @@ impl ip_network::Server for Network {
         p: ip_network::GetRemoteHostByNameParams,
         mut r: ip_network::GetRemoteHostByNameResults,
     ) -> capnp::Result<()> {
-        // Do not replace the DNS name with an address before the TLS handshake.
-        assert!(["example.com", "wrong.example"].contains(&p.get()?.get_address()?.to_str()?));
-        r.get()
-            .set_host(capnp_rpc::new_client(Host(self.0.clone())));
+        let address = p.get()?.get_address()?.to_str()?;
+        self.0.dials.borrow_mut().push(address.to_owned());
+        let endpoint = match address {
+            "1.1.1.1" => Peer {
+                resolver: true,
+                aaaa: self.0.aaaa.clone(),
+                ..peer(b"", true)
+            },
+            "93.184.216.34" => self.0.clone(),
+            _ => panic!("unexpected TCP destination {address}"),
+        };
+        r.get().set_host(capnp_rpc::new_client(Host(endpoint)));
         Ok(())
     }
 }
@@ -191,7 +202,29 @@ impl byte_stream::Server for Upstream {
             if !self.replied.get() && self.peer.wire.borrow().windows(4).any(|w| w == b"\r\n\r\n") {
                 self.replied.set(true);
                 assert_eq!(tls.alpn_protocol(), Some(b"http/1.1".as_slice()));
-                tls.writer().write_all(self.peer.response)?;
+                if self.peer.resolver {
+                    assert_eq!(tls.server_name(), Some("cloudflare-dns.com"));
+                    let wire = self.peer.wire.borrow();
+                    let request = std::str::from_utf8(&wire).unwrap();
+                    let records = if request.lines().next().unwrap().contains("type=AAAA ") {
+                        self.peer
+                            .aaaa
+                            .borrow()
+                            .map(|ip| serde_json::json!({"type":28,"data":ip}))
+                    } else {
+                        assert!(request.lines().next().unwrap().contains("type=A "));
+                        Some(serde_json::json!({"type":1,"data":"93.184.216.34"}))
+                    };
+                    let body = serde_json::json!({"Status":0,"TC":false,"Answer":records.into_iter().collect::<Vec<_>>()}).to_string();
+                    write!(
+                        tls.writer(),
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )?;
+                } else {
+                    tls.writer().write_all(self.peer.response)?;
+                }
                 if !self
                     .peer
                     .response
@@ -266,6 +299,9 @@ fn peer(response: &'static [u8], close_notify: bool) -> Peer {
         sni: Rc::default(),
         response,
         close_notify,
+        resolver: false,
+        aaaa: Rc::default(),
+        dials: Rc::default(),
     }
 }
 #[derive(Default)]
@@ -348,14 +384,14 @@ async fn streaming_upload_accepts_one_mib_and_rejects_larger_writes() {
     tokio::task::LocalSet::new()
         .run_until(async {
             for length in [1024 * 1024, 1024 * 1024 + 1] {
-                let (client, _, _) =
-                    fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                let (client, _, _) = fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
                 let mut req = client.request_streaming_request();
                 req.get().set_method(outbound::Method::Post);
                 req.get().set_path("responses");
-                req.get().set_response_stream(capnp_rpc::new_client(Sink(
-                    Rc::new(RefCell::new(Received::default())),
-                )));
+                req.get()
+                    .set_response_stream(capnp_rpc::new_client(Sink(Rc::new(RefCell::new(
+                        Received::default(),
+                    )))));
                 let stream = req
                     .send()
                     .promise
@@ -575,6 +611,42 @@ async fn tls_abrupt_close_is_an_error_not_clean_eof() {
                 tls.read_to_end(&mut body).await.unwrap_err().kind(),
                 std::io::ErrorKind::UnexpectedEof
             );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn validates_fresh_dns_answers_before_any_target_dial() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let peer = peer(b"", true);
+            let network: ip_network::Client = capnp_rpc::new_client(Network(peer.clone()));
+            let dial = |host| {
+                outbound_http_shim::transport::connect_https(network.clone(), host, 443, test_tls())
+            };
+            dial("example.com").await.unwrap();
+            assert_eq!(
+                *peer.dials.borrow(),
+                ["1.1.1.1", "1.1.1.1", "93.184.216.34"]
+            );
+            peer.dials.borrow_mut().clear();
+            *peer.aaaa.borrow_mut() = Some("fd00::1");
+            assert!(dial("example.com").await.is_err());
+            assert_eq!(*peer.dials.borrow(), ["1.1.1.1", "1.1.1.1"]);
+            peer.dials.borrow_mut().clear();
+            for host in [
+                "127.0.0.1",
+                "169.254.169.254",
+                "[::ffff:127.0.0.1]",
+                "[::1]",
+                "[fe80::1]",
+                "[2002::1]",
+                "100.64.0.1",
+                "224.0.0.1",
+            ] {
+                assert!(dial(host).await.is_err(), "{host}");
+            }
+            assert!(peer.dials.borrow().is_empty());
         })
         .await;
 }

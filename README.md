@@ -65,9 +65,8 @@ The older VM scripts remain available for compatibility investigations.
 
 Network claiming is deliberately disabled unless the package launch environment
 sets `SHIM_ALLOW_UNVERIFIED_NETWORK=1`. This enables isolated development only;
-it does not enforce a public-address policy or resolve the old driver's buffering
-and revocation limitations. TLS verification is always enabled, including with
-this opt-in. Use controlled endpoints and test secrets.
+the old driver's buffering and revocation behavior still needs verification.
+The public-address check and TLS verification apply even with this opt-in. Use controlled endpoints and test secrets.
 
 Open the shim grain directly as a manager and request TCP network access first.
 Then request OutboundHttpSession from a consumer, select the shim grain, inspect
@@ -104,9 +103,13 @@ mode metadata fails closed.
   with mode 0600; they are excluded from UI state and persistent object IDs.
   They are separate from grant records and object IDs. A grain backup contains
   them; this is not the native credential store.
-- Rustls fixes the v310 SNI problem. DNS/private-address policy and
-  platform/network transitive revocation remain unverified. IpNetwork is broad
-  authority, not SSRF protection. The development opt-in remains necessary.
+- For DNS endpoints the shim sends A and AAAA queries to Cloudflare DNS over
+  HTTPS at 1.1.1.1 using the granted TCP capability. Cloudflare receives the
+  approved hostname. Each connection checks both answer sets, rejects mixed or
+  special-purpose addresses, and dials a validated numeric IP. IP literals go
+  through the same policy. TLS and HTTP retain the approved endpoint identity.
+  Site-specific private routes within public address space require host egress
+  rules. Live grain verification and transitive revocation testing remain open.
 - Eight active operations per grain, 16 MiB uploads, 64 MiB responses, 1 MiB upload
   RPC chunks, 64 KiB response/network chunks, a one-chunk upload queue,
   64 request headers/32 KiB header data, 256 grant records. HTTP header

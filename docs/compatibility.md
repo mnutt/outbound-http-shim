@@ -25,8 +25,8 @@ restricted paths/headers/methods, early upload responses, size mismatch,
 truncation without successful completion, local revocation, and disk grant
 restoration. Those unit tests are local Rust-to-Rust evidence. Separate live supervisor evidence is recorded in v310-results.md.
 
-The shim now requests plain TCP and verifies TLS itself. This does not establish
-a public-address policy or solve the old driver's buffering/revocation limitations. Live v310 tests have now run; see the results above. No paid-provider credentials were used.
+The shim now requests plain TCP and verifies TLS itself. The current transport validates DNS answers and pins numeric destinations.
+The full installed-grain run and old driver buffering/revocation checks remain open. Live v310 tests have now run; see the results above. No paid-provider credentials were used.
 
 ## Required isolated installation run
 
@@ -63,7 +63,7 @@ a public-address policy or solve the old driver's buffering/revocation limitatio
 
 ## Blocking release work
 
-Record test evidence above; choose/enforce public-address policy and verified TLS;
+Record test evidence above; verify public-address enforcement and TLS in the installed grain;
 finish upload flush and post-header failure propagation semantics; extract and
 run native conformance fixtures; add robust old-server end-to-end harnesses;
 verify package file inclusion, restart persistence, and permission revocation.

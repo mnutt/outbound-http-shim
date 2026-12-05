@@ -70,13 +70,13 @@ pub struct CapabilityIo {
     shutting: bool,
 }
 impl CapabilityIo {
-    pub async fn connect(
+    pub(crate) async fn connect(
         network: ip_network::Client,
-        host: &str,
+        address: std::net::IpAddr,
         port: u16,
     ) -> capnp::Result<Self> {
         let mut host_request = network.get_remote_host_by_name_request();
-        host_request.get().set_address(host);
+        host_request.get().set_address(address.to_string().as_str());
         let host = host_request.send().pipeline.get_host();
         let mut port_request = host.get_tcp_port_request();
         port_request.get().set_port_num(port);
@@ -222,11 +222,14 @@ pub async fn connect_https(
         .unwrap_or(host);
     let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_owned())
         .map_err(|_| crate::error("invalid TLS hostname"))?;
-    let io = CapabilityIo::connect(network, host, port)
-        .await
-        .map_err(|_| crate::error("TCP connection failed"))?;
-    tokio_rustls::TlsConnector::from(config)
-        .connect(server_name, io)
-        .await
-        .map_err(|_| crate::error("TLS handshake or certificate verification failed"))
+    let addresses = crate::resolver::resolve(network.clone(), host, config.clone()).await?;
+    for address in addresses {
+        if let Ok(io) = CapabilityIo::connect(network.clone(), address, port).await {
+            return tokio_rustls::TlsConnector::from(config)
+                .connect(server_name, io)
+                .await
+                .map_err(|_| crate::error("TLS handshake or certificate verification failed"));
+        }
+    }
+    Err(crate::error("TCP connection failed"))
 }

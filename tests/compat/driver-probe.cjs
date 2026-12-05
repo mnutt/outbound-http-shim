@@ -13,7 +13,12 @@ const context = {Meteor:{startup(){}}, PersistentImpl:class {}, Net:net, Tls:tls
 vm.runInNewContext(source,context);
 const {Network} = context;
 const certDir = process.argv[2];
-function listen(server) {return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve(server.address().port)));}
+function listen(server, host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, () => resolve(server.address().port));
+  });
+}
 async function connect(network,host,port) {
   return network.getRemoteHostByName(host).host.getTcpPort(port).port.connect({write(){},done(){}});
 }
@@ -27,6 +32,24 @@ async function connect(network,host,port) {
   results.tests.loopbackAllowed = true;
   results.tests.writeReturnsNoBackpressurePromise = connection.upstream.write(Buffer.alloc(1)) === undefined;
   connection.upstream.done();
+  // Loopback listeners isolate this driver test from external routing. Force a
+  // failure if Node attempts hostname resolution for either address family.
+  const numericContext = {...context, Net: {connect(options, cb) {
+    return net.connect({...options, lookup() { throw new Error('unexpected DNS lookup'); }}, cb);
+  }}};
+  vm.runInNewContext(source, numericContext);
+  const numericNetwork = new numericContext.Network(null, null, false);
+  for (const host of ['127.0.0.1', '::1']) {
+    const listener = net.createServer(socket => socket.end());
+    const number = await listen(listener, host);
+    try {
+      const channel = await connect(numericNetwork, host, number);
+      channel.upstream.done();
+    } finally {
+      listener.close();
+    }
+  }
+  results.tests.numericIpv4AndIpv6SkipLookup = true;
   const observedSni = [];
   const server = tls.createServer({key:fs.readFileSync(certDir+'/server.key'),cert:fs.readFileSync(certDir+'/server.crt')},socket=>{
     observedSni.push(socket.servername || null); sockets.add(socket); socket.on('close',()=>sockets.delete(socket));

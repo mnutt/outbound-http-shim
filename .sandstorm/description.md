@@ -12,7 +12,8 @@ without a native outbound HTTP provider, with compatibility tested on Sandstorm 
 - Stream requests and responses over HTTPS with certificate verification handled
   inside the grain.
 
-An administrator must first grant TCP network access to the connector. Consumers
+An administrator must first grant TCP network access to the connector. The connector
+uses Cloudflare DNS over HTTPS to resolve API hostnames and accepts public IP addresses only. Consumers
 must support OutboundHttpSession; this app is not a general browser or HTTP proxy.
 
 This is a development compatibility build. Use an isolated installation and test

@@ -7,7 +7,7 @@ body:has(#connections:not([hidden])){max-width:72rem}.table-scroll{overflow-x:au
 </style>
 <section id="management" hidden>
 <h1>Outbound HTTP shim</h1>
-<p class="muted">Development build for Sandstorm v310. Use an isolated installation and test credentials; network policy and lifecycle verification are pending.</p>
+<p class="muted">Development build for Sandstorm v310. Use an isolated installation and test credentials. Cloudflare DNS resolves approved API hostnames. Connections require public IP addresses.</p>
 <p class="muted">Each connection has its own credential. Revoking it forgets that credential here; it does not invalidate the key at the provider.</p>
 </section>
 <p id="status" hidden></p><button id="network" hidden>Request TCP network access (administrator)</button>
