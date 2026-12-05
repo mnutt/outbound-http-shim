@@ -214,3 +214,25 @@ and returns the permit. A subsequent streaming getResponse reports an error.
 The gateway's separate `streaming_rpc_delivers_headers_with_bounded_backpressure_and_requires_done`
 test also passed. These RPC fixture tests run independently of the v310
 supervisor; they do not exercise a deployed gateway-to-shim grain pair.
+
+## Self-hosted HTTPS fixture and gateway grains — 2026-12-05
+
+Run `bash /opt/app/tests/compat/run-gateway-fixture.sh` inside the v310 VM.
+The harness dev-mounts a separate connector and serves HTTPS on guest loopback
+until interrupted. Only the temporary shim build routes gateway-fixture.test
+on port 18443 there and trusts the CA generated for that run. In the gateway
+use the provider base URL `https://gateway-fixture.test:18443/complete/v1`
+and a dummy bearer token. Use separate grants for the truncate and hold paths.
+
+| Live grain-pair check | Observation |
+| --- | --- |
+| Complete response | Gateway returned HTTP 200 including the response.completed event. |
+| Truncation after headers and partial output | Gateway returned HTTP 500 with “Provider response stream ended without done().” |
+| Revoke during held response | After 273 bytes of this response arrived, revocation ended the call within 2.2 seconds of request start. The fixture's hold was 20 seconds. |
+| Independent grant | The complete grant still returned HTTP 200 after revocation and after the denied call. |
+| Reuse revoked connection | Gateway returned HTTP 500 and reported a runtime task panic with MessageContainsInvalidCapabilityPointer. The revoked grant's request count stayed at two. |
+| Confirmed consumer restart | Guest process replacement was verified. Gateway still displayed Connected while the connector displayed Revoked. The failed request above preceded this independently confirmed restart. A fresh post-restart request was not verified. |
+
+The consumer needs to handle an unusable saved capability gracefully. The
+gateway UI's saved connection status alone does not demonstrate successful
+restoration.
