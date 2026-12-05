@@ -115,9 +115,10 @@ mode metadata fails closed.
   64 request headers/32 KiB header data, 256 grant records. HTTP header
   parsing is bounded to 64 KiB. Connection/header/idle deadlines are 20/30/30
   seconds; the overall request deadline is five minutes (including SSE).
-- `done()` currently waits for response headers, not an independent transport
-  flush acknowledgment. Complete upload framing/backpressure conformance remains
-  required, especially when the server responds before consuming the upload.
+- Streaming upload `done()` waits for the final HTTP framing to flush through
+  TLS to the TCP capability. Response headers can arrive independently. On v310
+  the driver can acknowledge writes while Node still buffers bytes. End-to-end
+  verification with a slow receiver remains open.
 - A failed response never calls `done()`. Subsequent `getResponse()` calls report
   failure, but failures after headers have been returned still need consumer-side
   lifecycle validation, particularly for buffered `request()`.

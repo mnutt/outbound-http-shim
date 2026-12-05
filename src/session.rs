@@ -12,13 +12,59 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use tokio::sync::{mpsc, watch, Mutex, Semaphore};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 const MAX_BODY: u64 = 16 * 1024 * 1024;
 const MAX_UPLOAD_CHUNK: usize = 1024 * 1024;
 const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
 type Upload = mpsc::Sender<Bytes>;
+// Hyper flushes its encoded HTTP bytes into this TLS stream. A body poll alone
+// only acknowledges queue consumption, and response headers can arrive at any time.
+struct UploadIo<T> {
+    inner: T,
+    final_frame: Rc<Cell<bool>>,
+    wrote: bool,
+    flushed: Option<oneshot::Sender<()>>,
+}
+impl<T: AsyncRead + Unpin> AsyncRead for UploadIo<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl<T: AsyncWrite + Unpin> AsyncWrite for UploadIo<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let n = std::task::ready!(Pin::new(&mut self.inner).poll_write(cx, data))?;
+        self.wrote |= n > 0;
+        Poll::Ready(Ok(n))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        std::task::ready!(Pin::new(&mut self.inner).poll_flush(cx))?;
+        if self.wrote && self.final_frame.get() {
+            if let Some(flushed) = self.flushed.take() {
+                let _ = flushed.send(());
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 #[derive(Clone)]
 struct Response {
     status: u16,
@@ -126,10 +172,10 @@ impl outbound::Server for Session {
         stream.start()?;
         let sender = stream.upload.lock().await.take().unwrap();
         for chunk in body.chunks(64 * 1024) {
-            sender
-                .send(Bytes::copy_from_slice(chunk))
-                .await
-                .map_err(|_| error("upload failed"))?;
+            if sender.send(Bytes::copy_from_slice(chunk)).await.is_err() {
+                // The server can return a final response before accepting the entire body.
+                break;
+            }
         }
         drop(sender);
         let response = outcome(stream.response.clone()).await?;
@@ -165,7 +211,8 @@ impl outbound::Server for Session {
 struct RequestStream {
     grant: Rc<Grant>,
     builder: RefCell<Option<http::request::Builder>>,
-    sink: byte_stream::Client,
+    sink: RefCell<Option<byte_stream::Client>>,
+    flushed: RefCell<Option<oneshot::Receiver<()>>>,
     upload: Mutex<Option<Upload>>,
     expected: Cell<Option<u64>>,
     written: Cell<u64>,
@@ -181,7 +228,8 @@ impl RequestStream {
         Self {
             grant,
             builder: RefCell::new(Some(builder)),
-            sink,
+            sink: RefCell::new(Some(sink)),
+            flushed: RefCell::new(None),
             upload: Mutex::new(None),
             expected: Cell::new(None),
             written: Cell::new(0),
@@ -211,8 +259,11 @@ impl RequestStream {
             .clone()
             .try_acquire_owned()
             .map_err(|_| self.fail("concurrency limit exceeded"))?;
-        if let Some(size) = self.expected.get() {
+        let length = self.expected.get();
+        if let Some(size) = length {
             builder = builder.header("content-length", size);
+        } else {
+            builder = builder.header("transfer-encoding", "chunked");
         }
         let (sender, receiver) = mpsc::channel::<Bytes>(1);
         *self.upload.try_lock().map_err(|_| error("upload busy"))? = Some(sender);
@@ -220,7 +271,9 @@ impl RequestStream {
         let network = self.grant.network.clone();
         let tls = self.grant.tls.clone();
         let url = self.grant.scope.validate()?;
-        let sink = self.sink.clone();
+        let sink = self.sink.borrow_mut().take().unwrap();
+        let (flushed, ack) = oneshot::channel();
+        *self.flushed.borrow_mut() = Some(ack);
         let revoke = self.grant.revoked.clone();
         let usage = self.grant.usage.clone();
         let grant_id = self.grant.id.clone();
@@ -241,6 +294,13 @@ impl RequestStream {
                 )
                 .await
                 .map_err(|_| error("connection timeout"))??;
+                let final_frame = Rc::new(Cell::new(length == Some(0)));
+                let io = UploadIo {
+                    inner: io,
+                    final_frame: final_frame.clone(),
+                    wrote: false,
+                    flushed: Some(flushed),
+                };
                 let (mut client, connection) = hyper::client::conn::http1::Builder::new()
                     .max_buf_size(64 * 1024)
                     .handshake(hyper_util::rt::TokioIo::new(io))
@@ -255,15 +315,26 @@ impl RequestStream {
                 let upload_usage = usage.clone();
                 let upload_id = grant_id.clone();
                 let body = StreamBody::new(stream::unfold(
-                    (receiver, upload_usage, upload_id),
-                    |(mut rx, usage, id)| async {
-                        rx.recv().await.map(|b| {
+                    (receiver, upload_usage, upload_id, final_frame, 0u64),
+                    move |(mut rx, usage, id, final_frame, sent)| async move {
+                        let next = rx.recv().await;
+                        if next.is_none() && length.is_none() {
+                            final_frame.set(true);
+                        }
+                        next.map(|b| {
+                            let sent = sent + b.len() as u64;
+                            if length == Some(sent) {
+                                final_frame.set(true);
+                            }
                             if let Some(usage) = &usage {
                                 usage.update(&id, |s| {
                                     s.uploaded = s.uploaded.saturating_add(b.len() as u64)
                                 });
                             }
-                            (Ok::<_, std::io::Error>(Frame::data(b)), (rx, usage, id))
+                            (
+                                Ok::<_, std::io::Error>(Frame::data(b)),
+                                (rx, usage, id, final_frame, sent),
+                            )
                         })
                     },
                 ));
@@ -387,8 +458,14 @@ impl byte_stream::Server for RequestStream {
             return Err(self.fail("upload length mismatch"));
         }
         sender.take();
-        // Wait for response headers; this also surfaces upload/transport errors.
-        outcome(self.response.clone()).await?;
+        drop(sender);
+        let ack = self
+            .flushed
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| error("upload closed"))?;
+        ack.await
+            .map_err(|_| error("upload stopped before flush"))?;
         Ok(())
     }
 }

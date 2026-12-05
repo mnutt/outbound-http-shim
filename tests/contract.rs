@@ -199,7 +199,10 @@ impl byte_stream::Server for Upstream {
             let _ = tls.reader().read_to_end(&mut plain);
             self.peer.wire.borrow_mut().extend_from_slice(&plain);
             let mut finish = false;
-            if !self.replied.get() && self.peer.wire.borrow().windows(4).any(|w| w == b"\r\n\r\n") {
+            if (self.peer.resolver || !self.peer.response.is_empty())
+                && !self.replied.get()
+                && self.peer.wire.borrow().windows(4).any(|w| w == b"\r\n\r\n")
+            {
                 self.replied.set(true);
                 assert_eq!(tls.alpn_protocol(), Some(b"http/1.1".as_slice()));
                 if self.peer.resolver {
@@ -647,6 +650,83 @@ async fn validates_fresh_dns_answers_before_any_target_dial() {
                 assert!(dial(host).await.is_err(), "{host}");
             }
             assert!(peer.dials.borrow().is_empty());
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn upload_done_flushes_http_framing_before_response_headers() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for length in [None, Some(0), Some(3)] {
+                let (client, _, wire) = fixture(b""); // Peer accepts bytes and withholds headers.
+                let mut req = client.request_streaming_request();
+                req.get().set_method(outbound::Method::Post);
+                req.get()
+                    .set_response_stream(capnp_rpc::new_client(Sink(Rc::default())));
+                let result = req.send().promise.await.unwrap();
+                let stream = result.get().unwrap().get_request_stream().unwrap();
+                let upload: byte_stream::Client = stream.client.cast_to();
+                if let Some(n) = length {
+                    let mut size = upload.expect_size_request();
+                    size.get().set_size(n);
+                    size.send().promise.await.unwrap();
+                }
+                if length != Some(0) {
+                    let mut write = upload.write_request();
+                    write.get().set_data(b"abc");
+                    write.send().promise.await.unwrap();
+                }
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    upload.done_request().send().promise,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let wire = wire.borrow();
+                match length {
+                    None => assert!(wire.ends_with(b"3\r\nabc\r\n0\r\n\r\n")),
+                    Some(0) => assert!(wire.ends_with(b"\r\n\r\n")),
+                    _ => assert!(wire.ends_with(b"\r\n\r\nabc")),
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn revoking_active_response_releases_receiver_and_permit() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (client, grant, _) =
+                fixture(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+            let received = Rc::new(RefCell::new(Received::default()));
+            let mut req = client.request_streaming_request();
+            req.get().set_method(outbound::Method::Post);
+            req.get()
+                .set_response_stream(capnp_rpc::new_client(Sink(received.clone())));
+            let stream = req
+                .send()
+                .promise
+                .await
+                .unwrap()
+                .get()
+                .unwrap()
+                .get_request_stream()
+                .unwrap();
+            stream.get_response_request().send().promise.await.unwrap();
+            assert_eq!(grant.limit.available_permits(), 1);
+            grant.revoked.cancel();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while grant.limit.available_permits() != 2 || Rc::strong_count(&received) != 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!received.borrow().done);
+            assert!(stream.get_response_request().send().promise.await.is_err());
         })
         .await;
 }
