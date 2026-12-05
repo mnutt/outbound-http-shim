@@ -1,0 +1,12 @@
+.codex/skills/sandstorm-app-author/
+.claude/skills/sandstorm-app-author/
+/target/
+/build/
+/.sandstorm/.generated/
+/.sandstorm/box.local.toml
+*.spk
+/tests/compat/consumer/
+/tests/compat/results/
+
+/.aws/
+*.spk.sha256

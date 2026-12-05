@@ -1,0 +1,130 @@
+# Outbound HTTP shim
+
+Rust compatibility spike for a separately packaged Sandstorm driver grain. Target:
+**Sandstorm v310 without a native OutboundHttpSession provider**. The basic
+Powerbox/RPC/persistence path and Rust-managed TLS have been exercised on an
+isolated v310 server with unchanged OpenAI Gateway. This is not a release-ready
+driver. See [the investigation results](docs/v310-results.md).
+
+The app implements the current outbound interface and uses a user-granted
+plain `IpNetwork`, `IpRemoteHost`, and `TcpPort.connect()` for transport. Rustls
+handles TLS, SNI, and hostname/certificate verification inside the grain, then
+Hyper parses HTTP/1.1 over that encrypted stream. The app does not open
+internet sockets, follow redirects, retry requests, decompress responses, or pool
+connections across grants.
+
+Implemented:
+
+- Raw supervisor RPC bootstrap on fd 3, Powerbox discovery and request UI.
+- Explicit `manageConnector` permission for network claims, grants, and revocation.
+- Plain TCP network request, claim with required permissions, and durable network token.
+- Rustls TLS with embedded Mozilla roots, SNI, and HTTP/1.1 ALPN; no plaintext fallback.
+- Exact vendored outbound schema, including authentication declarations.
+- HTTPS endpoint/path scope, method and header restrictions; bearer, API-key header,
+  and explicit anonymous authentication. Unsupported declarations fail closed.
+- Independent scopes and credentials per grant; fresh credential entry for every approval.
+- Private per-grant credentials in versioned atomic storage, AppPersistent save and
+  MainView.restore. Disabled/unknown IDs cannot recreate authority.
+- Buffered requests and streamed uploads/responses, bounded queues, deadlines,
+  length checks, early response headers, and local grant cancellation.
+
+## Development
+
+Requires Rust/Cargo and the Cap'n Proto compiler. The bindings use capnp/capnp-rpc
+0.25, matching the local OpenAI Gateway project. `Cargo.lock` is included.
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+Tests use local capability implementations, not real network authority or provider
+keys. The separate live v310 investigation is described in docs/v310-results.md.
+
+Build and package directly on a Linux host (no VM):
+
+```sh
+cargo xtask package
+```
+
+Requires Rust/Cargo, Cap'n Proto, the Sandstorm `spk` tool, `ldd`, Bash,
+and Bubblewrap (`bwrap`). The task builds the release executable, stages its
+shared libraries and launcher, checks library resolution inside Bubblewrap,
+then signs and verifies `build/outbound-http-shim.spk`. It uses the existing app
+identity and `~/.sandstorm/sandstorm-keyring`; override with
+`cargo xtask package --keyring /path/to/keyring`. No key is generated.
+
+`cargo xtask test-package` repeats the staged runtime library checks. These
+checks validate loading, not live Sandstorm RPC behavior. Package metadata comes
+from `.sandstorm/compat-pkgdef.capnp` and `.sandstorm/metadata.capnp`, preserving
+the development network opt-in and author proof. Increment `appVersion` and
+`appMarketingVersion` in both package definitions for an upgrade release.
+Packaging does not upload or publish the SPK.
+
+The older VM scripts remain available for compatibility investigations.
+
+Network claiming is deliberately disabled unless the package launch environment
+sets `SHIM_ALLOW_UNVERIFIED_NETWORK=1`. This enables isolated development only;
+it does not enforce a public-address policy or resolve the old driver's buffering
+and revocation limitations. TLS verification is always enabled, including with
+this opt-in. Use controlled endpoints and test secrets.
+
+Open the shim grain directly as a manager and request TCP network access first.
+Then request OutboundHttpSession from a consumer, select the shim grain, inspect
+the read-only endpoint/methods, and enter the credential inside the shim frame.
+Each new grant requires its own credential; matching an existing endpoint never
+reuses another grant’s credential. Revoking a grant removes its stored credential
+and cancels its active requests. Disconnecting the shim revokes all grants and
+forgets all their credentials.
+
+State versions 1 and 2 used one shared credential. On upgrade to version 3, all
+old grants are revoked and the legacy credential files are removed. The network
+grant is retained, but consumers must reconnect and enter credentials again.
+
+## TLS and existing grains
+
+Trust roots come from `webpki-roots` and are embedded in the binary. The grain
+needs no CA files and does not read host trust-store or TLS environment overrides.
+Refresh roots by updating the dependency and rebuilding the package. TLS session
+resumption is disabled so connections do not share TLS sessions across grants.
+The 20-second connection deadline includes both TCP setup and the TLS handshake.
+
+Old version-1 grains saved a **Sandstorm TLS network**. Their tokens are preserved
+but cannot be used by the new transport. Create a new connector grain, grant it
+plain TCP access, enter its credential, and reconnect the consumer through
+Powerbox. There is no automatic credential/token migration or double TLS wrapping.
+Version-2 state explicitly records `network_mode: "plain_tcp"`. Old or missing
+mode metadata fails closed.
+
+## Current limits and deviations
+
+- Only one descriptor with one outbound tag is accepted. Alternatives and
+  conjunctions are rejected, never merged into broader authority.
+- Credentials are stored as plaintext per grant in private `/var/shim/state.json`
+  with mode 0600; they are excluded from UI state and persistent object IDs.
+  They are separate from grant records and object IDs. A grain backup contains
+  them; this is not the native credential store.
+- Rustls fixes the v310 SNI problem. DNS/private-address policy and
+  platform/network transitive revocation remain unverified. IpNetwork is broad
+  authority, not SSRF protection. The development opt-in remains necessary.
+- Eight active operations per grain, 16 MiB uploads, 64 MiB responses, 1 MiB upload
+  RPC chunks, 64 KiB response/network chunks, a one-chunk upload queue,
+  64 request headers/32 KiB header data, 256 grant records. HTTP header
+  parsing is bounded to 64 KiB. Connection/header/idle deadlines are 20/30/30
+  seconds; the overall request deadline is five minutes (including SSE).
+- `done()` currently waits for response headers, not an independent transport
+  flush acknowledgment. Complete upload framing/backpressure conformance remains
+  required, especially when the server responds before consuming the upload.
+- A failed response never calls `done()`. Subsequent `getResponse()` calls report
+  failure, but failures after headers have been returned still need consumer-side
+  lifecycle validation, particularly for buffered `request()`.
+- Text response headers are preserved, including repeated fields. Non-UTF-8
+  header values fail explicitly. Trailers are not exposed by the outbound schema.
+- URL validation is conservative (e.g. rejects nested percent escapes); full
+  parity with native URL/header regression fixtures is pending.
+- Raw RPC decoding has a traversal bound, but platform/RPC outstanding-call
+  limits and per-grant fairness still require hardening.
+
+Revoking a grant cancels its active operations and prevents restoration. It does
+not revoke the provider credential, another grant, or a credential an API echoed
+back to a consumer. Credential rotation requires a new grain in this spike.

@@ -1,0 +1,198 @@
+# v310 compatibility investigation — 2026-11-04
+
+## Rust-managed TLS follow-up
+
+Implemented `tokio-rustls` over the existing capability stream and changed the
+Powerbox request to plain TCP. The transport sends SNI for DNS names, verifies
+the endpoint with bundled Mozilla roots, and negotiates only HTTP/1.1. It never
+falls back to plaintext or disables verification. Version-1 TLS-network tokens
+are preserved but refused; new grains save explicit plain-network mode in
+version-2 records. Stale UI network claims without the new mode marker are rejected.
+
+On the same isolated v310 server, a new connector obtained the plain network
+Powerbox grant. Unchanged llm-proxy connected to it and sent a deliberately invalid
+OpenAI key. Instead of the old TLS reset, the response was **HTTP 400**, with
+`error.type = invalid_request_error` and `error.code = invalid_api_key`.
+The same result was observed after restarting both new grains. This establishes
+the TLS and HTTP error-response path; it is not a successful model-call test and
+no real provider credential was used. The observed status was 400, not the 401
+originally anticipated in the smoke-test plan.
+
+Restarting an old TLS-network grain displayed the migration message requiring a
+new connector. Local tests additionally verify that legacy token files are not
+rewritten or reinterpreted as plain TCP, even if misleading mode metadata appears
+on a version-1 record.
+
+All 12 tests pass. The HTTP contract tests now use a real rustls test peer over
+mock Cap'n Proto capabilities. Added coverage verifies SNI and encrypted wire
+bytes, wrong-host/untrusted/expired certificate rejection before any HTTP bytes,
+TLS abrupt-close errors, plain-network descriptors, and legacy-mode rejection.
+These TLS peer tests use a test-only root; production uses bundled public roots.
+
+The following sections record the **earlier platform-TLS investigation**, whose
+SNI finding motivated this change. Its remaining address-policy, lifecycle,
+backpressure, and packaging limitations still apply.
+
+## Original result
+
+The app-defined capability architecture works on the tested v310 installation.
+The existing `llm-proxy` executable discovered the shim, supplied its authentication
+declaration, received and saved its outbound capability, uploaded a request,
+received the response body, and repeated the request after both grains restarted.
+
+**The current TLS IpNetwork transport does not work with api.openai.com.** The
+v310 driver omits SNI. A credential-free handshake to that endpoint was reset
+without SNI and succeeded with it. Continue with **plain IpNetwork plus verified
+TLS inside the grain**, preserving the original hostname for SNI and certificate
+validation. Never wrap a saved TLS-network capability in a second TLS layer;
+network mode must be explicit and existing test grains must reconnect or be replaced.
+
+This verifies a specific protocol path, not production support or native security
+parity. No paid-provider credentials were used.
+
+## Installation and artifacts
+
+- Isolated Lima VM: `sandstorm-outbound-http-shim-26664bac`.
+- Server reports `Sandstorm version 310`; bundled Node reports `v14.21.4`.
+- Bundle SHA-256: `718e48f8f1b355479a109e2846eda50f11347f66bcb0dc438c7cb2ab329ee0b0`.
+- Source reference: commit `5c7c29c16` in the local Sandstorm repository, whose
+  changelog records release 0.310. `tests/compat/ip-v310.js` is its unchanged IP
+  driver source, including license. Source SHA-256:
+  `e3e74c8c37e388642ac9664d582482057a3fc6dd109a3673b9146b0793eb44ed`.
+- Consumer: existing `/home/michael/p/personal/llm-proxy/target/release/llm-proxy`,
+  unchanged. SHA-256:
+  `e2ae7972ba664298b5136b3ba32dae4c91a04080108b5cf2a052e3471cab2f42`.
+  Its executable and public assets were staged under ignored
+  `tests/compat/consumer/`; its existing bridge configuration was retained.
+- External shell URL: `http://local.sandstorm.io:6190`. Guest port: 6090.
+  Auto-updates are disabled. Port 6090 on the host was already occupied; early
+  browser observations there were discarded and are not included as evidence.
+- Shim uses raw supervisor RPC, not the HTTP bridge. Test-only package definition:
+  `.sandstorm/compat-pkgdef.capnp`, enabling `SHIM_ALLOW_UNVERIFIED_NETWORK=1`.
+  Normal package definition leaves that development gate disabled.
+
+## Live supervisor and Powerbox observations
+
+| Check | Observed result |
+| --- | --- |
+| Raw Rust RPC bootstrap / WebSession | Shim grain boots and serves its UI on v310. |
+| TLS IpNetwork discovery and claim | v310 offers “all outgoing network access (encrypted with TLS)”; claim and SandstormApi.save succeed. |
+| Unknown outbound interface discovery | llm-proxy's Powerbox request offers the shim. No native outbound option was offered. |
+| Descriptor preservation | Approval UI receives `https://api.openai.com/v1`, GET/POST, bearer; a second request receives `https://httpbin.org/anything/v1`, GET/POST, bearer. |
+| Fulfillment and consumer save | Approval closes Powerbox and unchanged llm-proxy reports the provider connected. |
+| HTTP and inherited upload methods | llm-proxy uses requestStreaming, inherited expectSize/write/done, and getResponse. Echo request succeeds with HTTP 200. |
+| Response and injection | Echo reports POST to `/anything/v1/responses`, expected JSON, Content-Length 110 on the initial test, and the exact dummy bearer value. No real credential was used. |
+| Restart/restore | Restarted both the HTTPBin shim and consumer via Sandstorm's grain Restart control. A subsequent request succeeds with the expected URL, method, dummy authentication, and new input. This exercises saved outbound grant and upstream network restoration. |
+| Read-only sharing | A separate anonymous session using a `{none: null}` share receives `manage: false`. Direct POSTs to network, grant, and revoke are rejected by the server with `connector management permission required`. Current response status is 500; denial should become a structured 403. |
+| Local grant revocation | The OpenAI test grant changes to revoked and cannot subsequently be used. The consumer surfaces an invalid-capability-pointer panic rather than a clean error; investigate before release. |
+
+The initial and post-restart echo request used public `httpbin.org`, not an
+app-owned fixture. It returned the deliberately public dummy bearer value, which
+also demonstrates why credential custody does not prevent a cooperating endpoint
+from echoing a credential to a consumer. This is not an OpenAI API semantics test.
+
+The OpenAI invalid-key smoke request failed during TLS setup; an expected 401 has
+**not** been observed. No claim is made that Gateway currently works against
+OpenAI through the TLS-network shim.
+
+## v310 driver probe
+
+`driver-probe.cjs` evaluates the unmodified driver classes with real local TCP/TLS
+sockets using v310's own Node executable. Framework registration and persistence
+are stubbed. Thus these results are driver/runtime evidence, not independent
+supervisor-revocation evidence:
+
+```json
+{
+  "node": "v14.21.4",
+  "loopbackAllowed": true,
+  "writeReturnsNoBackpressurePromise": true,
+  "validTrustedHostnameAccepted": true,
+  "wrongHostnameRejected": true,
+  "hostnameError": "ERR_TLS_CERT_ALTNAME_INVALID",
+  "sniSent": false,
+  "erroredCloseCallsDone": true
+}
+```
+
+Reproduce inside the VM:
+
+```sh
+bash tests/compat/make-certs.sh /tmp/shim-certs
+NODE_EXTRA_CA_CERTS=/tmp/shim-certs/ca.crt \
+  /opt/sandstorm/latest/bin/node tests/compat/driver-probe.cjs /tmp/shim-certs
+/opt/sandstorm/latest/bin/node tests/compat/remote-tls-probe.cjs
+```
+
+The remote probe sends no HTTP request or credential. Its result was:
+
+```json
+[
+  { "sni": false, "error": "ECONNRESET" },
+  { "sni": true, "authorized": true }
+]
+```
+
+Source also shows downstream `write()` promises are ignored, and no destination
+address filtering is performed before Node connects. The controlled probe proves
+loopback access, not exhaustive private-range/DNS-rebinding behavior. A bounded
+queue inside the shim does not bound buffering in the old platform driver.
+
+## Remaining work and limits of this evidence
+
+- Implement TLS in the grain over an explicitly plain network capability, then
+  rerun hostname, untrusted/expired certificate, SNI, abrupt-close, and OpenAI
+  invalid-key 401 checks. Do not disable certificate verification.
+- Decide how to enforce public-address policy at connection time without a DNS
+  check/connect race. Neither tested network mode is evidence of SSRF protection.
+- Test upstream network revocation and manager-permission removal, including
+  already-derived TCP capabilities and active connections. Read-only enforcement
+  and local grant revocation do not establish these transitive guarantees.
+- Test active response cancellation, receiver failure/backpressure, timeouts,
+  early-response uploads, chunked framing, and truncation across the supervisor.
+  Existing local Rust tests cover some cases; the live test covers a small,
+  known-length upload and a completed JSON response.
+- Exercise buffered `request()` live separately. Gateway currently uses
+  `requestStreaming()` even when collecting a buffered JSON response.
+- Fix the mismatch between Gateway's upload writes (up to 1 MiB per RPC) and the
+  shim's 64 KiB incoming-write limit, retaining a bounded queue and total limit.
+- Investigate the consumer runtime panic after local revocation:
+  `MessageContainsInvalidCapabilityPointer` from a `Result::unwrap()`. The RPC
+  path stopped, but error handling is not acceptable yet. No consumer source
+  change was made during this investigation.
+- Finish done()/flush and post-header failure semantics, plus revocation isolation
+  with multiple live grants on the old server.
+- Package and verify SPKs; these runs used development packages. Initial spk
+  shutdown encountered a file-list write error on the shared mount, so package
+  dependency tracing and inclusion still need verification.
+
+The only shim behavior change required to reach the tested flow was replacing
+`crypto.randomUUID()` with `crypto.getRandomValues()`-based request IDs, because
+this development server uses an HTTP origin where randomUUID is unavailable.
+
+### Disconnect compatibility
+
+Dropping the shim's app-provided session from llm-proxy exposed the supervisor
+error `Supervisor can only drop wakelocks for now.` Its `Supervisor.drop` does
+not forward app references to `MainView.drop`. Both apps now persist local
+disconnection before best-effort token cleanup, report a cleanup warning, and
+bound the cleanup wait to five seconds. The shim also revokes all its grants
+and cancels their active requests. Local disconnection does not establish that
+Sandstorm deleted the token or that a consumer's already-running requests were
+revoked. Use provider-side revocation for that guarantee.
+
+A shim regression test simulates this exact rejection and verifies that local
+revocation and token removal survive reopening the state file.
+
+### Per-grant credential correction
+
+State version 3 replaces the original shared grain credential with a private
+credential on each grant. New approvals must supply their own credentials, even
+when another grant has the same endpoint. Revocation removes that grant's stored
+credential and clears its live credential reference while cancelling requests;
+disconnect does this for every grant. No native provider changes are needed.
+
+Versions 1 and 2 migrate by revoking all existing grants and deleting the legacy
+credential files. Network authority is retained. Consumers must reconnect and
+enter credentials again. Tests cover independent same-endpoint credentials,
+rejection of implicit reuse, revocation isolation, restart, and legacy migration.

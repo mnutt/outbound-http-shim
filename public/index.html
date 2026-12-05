@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Outbound HTTP shim</title>
+<style>
+body{font:16px system-ui;max-width:42rem;margin:0 auto;padding:1.5rem;color:#252525}h1{font-size:1.4rem;margin-top:0}h2{font-size:1.15rem}button,input{font:inherit;padding:.6rem .8rem}button{cursor:pointer}input{display:block;box-sizing:border-box;width:100%;margin-top:.4rem}p{line-height:1.5}.scope{display:flex;gap:1rem;padding:1rem;background:#f4f4f4;border-radius:4px;margin:1rem 0;align-items:center}.methods{font:600 .85rem monospace;white-space:pre-line}.endpoint{overflow-wrap:anywhere}.muted{font-size:.9rem;color:#555}code{overflow-wrap:anywhere}li{margin:1rem 0}li button{margin-left:1rem}#grant{margin-top:.75rem}#error{color:#a12020;white-space:pre-wrap}
+</style>
+<style>
+body:has(#connections:not([hidden])){max-width:72rem}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.9rem;text-align:left}th,td{padding:.8rem .6rem;border-bottom:1px solid #ddd;vertical-align:top}th{white-space:nowrap}td:first-child{min-width:14rem;overflow-wrap:anywhere}td:not(:first-child){white-space:nowrap}td small{display:block;color:#666;margin-top:.3rem}td button{font-size:.85rem;padding:.3rem .5rem}
+</style>
+<section id="management" hidden>
+<h1>Outbound HTTP shim</h1>
+<p class="muted">Development build for Sandstorm v310. Use an isolated installation and test credentials; network policy and lifecycle verification are pending.</p>
+<p class="muted">Each connection has its own credential. Revoking it forgets that credential here; it does not invalidate the key at the provider.</p>
+</section>
+<p id="status" hidden></p><button id="network" hidden>Request TCP network access (administrator)</button>
+<button id="disconnect" hidden title="Disconnect network access and revoke all connections">Disconnect</button>
+<p id="notice" role="status"></p>
+<form id="approval" hidden>
+<h1>Connect to API</h1>
+<div class="scope"><span id="methods" class="methods"></span><span id="endpoint" class="endpoint"></span></div>
+<label id="credential" hidden><span id="credential-label">API key</span><input id="secret" type="password" autocomplete="off"></label>
+<p id="auth-note" class="muted"></p>
+<button id="grant" type="submit">Connect</button>
+</form>
+<section id="connections" hidden><h2>Connections</h2>
+<p id="empty-grants" hidden>No connections yet.</p>
+<div id="grant-table" class="table-scroll" hidden><table><thead><tr><th>Endpoint / connection</th><th>Methods</th><th>Status</th><th>Requests</th><th>Last request</th><th>Uploaded</th><th>Downloaded</th><th>Action</th></tr></thead><tbody id="grants"></tbody></table></div>
+</section>
+<p id="error" role="alert"></p><script src="app.js"></script>
