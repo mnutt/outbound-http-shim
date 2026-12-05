@@ -245,3 +245,13 @@ HTTP 500 with the shim's message “Grant revoked. Reconnect the provider.”
 The connector's request count for that grant stayed at two. The independent
 saved connection returned HTTP 200 with the response.completed event. The
 fixture and both dev mounts were shut down after the check.
+
+## Installed release candidate on the local Sandstorm server
+
+Package `a7a5fa244863b4c3ada780e91c94975b` (0.1.0-rc.1, version 4)
+was installed on `sandstorm.localhost:6080`. An upgraded connector reopened
+with its network capability and one saved grant. A fresh connector claimed TCP
+access through Powerbox. Conversation Gateway used the fresh connector to list
+OpenAI models and received the expected HTTP 401 for a dummy credential. After
+a connector restart, the same grant received HTTP 401 again and its request
+count advanced from one to two. Disconnecting the test connector revoked the grant.

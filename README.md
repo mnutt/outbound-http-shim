@@ -56,9 +56,9 @@ identity and `~/.sandstorm/sandstorm-keyring`; override with
 
 `cargo xtask test-package` repeats the staged runtime library checks. These
 checks validate loading, not live Sandstorm RPC behavior. Package metadata comes
-from `.sandstorm/compat-pkgdef.capnp` and `.sandstorm/metadata.capnp`, including
+from `.sandstorm/sandstorm-pkgdef.capnp` and `.sandstorm/metadata.capnp`, including
 the author proof. Increment `appVersion` and
-`appMarketingVersion` in both package definitions for an upgrade release.
+`appMarketingVersion` in that manifest for an upgrade release.
 Packaging does not upload or publish the SPK.
 
 The older VM scripts remain available for compatibility investigations.
