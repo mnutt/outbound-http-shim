@@ -1,4 +1,4 @@
-use crate::{error, policy::Scope, transport::connect_https};
+use crate::{error, policy::Scope, transport::connect_https_with_cached_resolver};
 use bytes::Bytes;
 use futures_util::stream;
 use http_body_util::{BodyExt, StreamBody};
@@ -82,6 +82,7 @@ impl Drop for Abort {
 }
 
 pub struct Grant {
+    pub resolver: Rc<RefCell<Rc<crate::Resolver>>>,
     pub usage: Option<Rc<crate::usage::Store>>,
     pub id: String,
     pub scope: Scope,
@@ -301,6 +302,7 @@ impl RequestStream {
         *self.upload.try_lock().map_err(|_| error("upload busy"))? = Some(sender);
         let response = self.response_sender.borrow_mut().take().unwrap();
         let network = self.grant.network.clone();
+        let resolver = self.grant.resolver.borrow().clone();
         let tls = self.grant.tls.clone();
         let url = self.grant.scope.validate()?;
         let sink = self.sink.borrow_mut().take().unwrap();
@@ -317,11 +319,12 @@ impl RequestStream {
             let operation = async {
                 let io = tokio::time::timeout(
                     Duration::from_secs(20),
-                    connect_https(
+                    connect_https_with_cached_resolver(
                         network,
                         url.host_str().unwrap(),
                         url.port_or_known_default().unwrap(),
                         tls,
+                        &resolver,
                     ),
                 )
                 .await

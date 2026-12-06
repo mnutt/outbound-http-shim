@@ -53,6 +53,7 @@ fn require_plain_network(disk: &Disk) -> capnp::Result<()> {
     Ok(())
 }
 pub struct State {
+    resolver: Rc<RefCell<Rc<crate::Resolver>>>,
     pub usage: Rc<crate::usage::Store>,
     api: Api,
     directory: PathBuf,
@@ -120,7 +121,22 @@ impl State {
                 Err(e) => return Err(e.into()),
             }
         }
+        let resolver: crate::ResolverSettings = match std::fs::read(directory.join("dns.json")) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|_| error("invalid stored DNS configuration"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+        resolver.endpoint()?;
+        let access = match std::fs::read(directory.join("access.json")) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|_| error("invalid stored access settings"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let resolver = crate::Resolver::with_access(resolver, access)?;
         Ok(Rc::new(Self {
+            resolver: Rc::new(RefCell::new(Rc::new(resolver))),
             usage: crate::usage::Store::open(directory.join("usage.json"))?,
             api,
             directory,
@@ -129,6 +145,26 @@ impl State {
             limit: Arc::new(Semaphore::new(8)),
             mutation: tokio::sync::Mutex::new(()),
         }))
+    }
+    fn set_access(&self, access: crate::resolver::AccessSettings) -> capnp::Result<()> {
+        let resolver =
+            crate::Resolver::with_access(self.resolver.borrow().settings.clone(), access)?;
+        atomic(
+            &self.directory.join("access.json"),
+            &serde_json::to_vec(&resolver.access).unwrap(),
+        )?;
+        *self.resolver.borrow_mut() = Rc::new(resolver);
+        Ok(())
+    }
+    fn set_resolver(&self, settings: crate::ResolverSettings) -> capnp::Result<()> {
+        settings.endpoint()?;
+        atomic(
+            &self.directory.join("dns.json"),
+            &serde_json::to_vec(&settings).unwrap(),
+        )?;
+        let access = self.resolver.borrow().access.clone();
+        *self.resolver.borrow_mut() = Rc::new(crate::Resolver::with_access(settings, access)?);
+        Ok(())
     }
     fn commit(&self, disk: Disk) -> capnp::Result<()> {
         atomic(
@@ -246,6 +282,7 @@ impl State {
             .clone()
             .ok_or_else(|| error("credential unavailable; approve a new connection"))?;
         let grant = Rc::new(Grant {
+            resolver: self.resolver.clone(),
             usage: Some(self.usage.clone()),
             id: id.into(),
             scope: record.scope.clone(),
@@ -416,7 +453,7 @@ impl web_session::Server for Web {
             "state" => {
                 let disk = self.state.disk.borrow();
                 let grants: Vec<_> = disk.grants.iter().map(|(id, g)| serde_json::json!({"id":id, "scope":g.scope, "enabled":g.enabled, "usage":self.state.usage.snapshot(id)})).collect();
-                ("application/json", serde_json::to_vec(&serde_json::json!({"manage":self.manage,"scope":self.scope,"network":disk.network_token.is_some(),"legacyNetwork":disk.network_token.is_some() && disk.network_mode != NetworkMode::PlainTcp,"networkQuery":network_query()?,"grants":grants})).unwrap())
+                ("application/json", serde_json::to_vec(&serde_json::json!({"access":(self.manage && self.scope.is_none()).then(|| self.state.resolver.borrow().access.clone()),"resolver":(self.manage && self.scope.is_none()).then(|| self.state.resolver.borrow().settings.clone()),"manage":self.manage,"scope":self.scope,"network":disk.network_token.is_some(),"legacyNetwork":disk.network_token.is_some() && disk.network_mode != NetworkMode::PlainTcp,"networkQuery":network_query()?,"grants":grants})).unwrap())
             }
             _ => {
                 r.get()
@@ -448,6 +485,16 @@ impl web_session::Server for Web {
             serde_json::from_slice(bytes).map_err(|_| error("invalid form"))?;
         let mut warning = None;
         match p.get_path()?.to_str()? {
+            "access" if self.scope.is_none() => {
+                let access =
+                    serde_json::from_value(input).map_err(|_| error("invalid access settings"))?;
+                self.state.set_access(access)?;
+            }
+            "resolver" if self.scope.is_none() => {
+                let settings: crate::ResolverSettings = serde_json::from_value(input)
+                    .map_err(|_| error("invalid DNS provider or bootstrap IP"))?;
+                self.state.set_resolver(settings)?;
+            }
             "network" => {
                 // Reject claims initiated by a stale UI that requested platform TLS.
                 if input["networkMode"].as_str() != Some("plain_tcp") {
@@ -555,6 +602,77 @@ mod tests {
             value.get_encryption().unwrap().which().unwrap(),
             ip_network::powerbox_tag::encryption::None(())
         ));
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn access_exceptions_default_off_and_survive_dns_changes_and_restart() {
+        use crate::resolver::AccessSettings;
+        let directory =
+            std::env::temp_dir().join(format!("shim-access-test-{}", uuid::Uuid::new_v4()));
+        let api: Api = capnp_rpc::new_client(ApiStub);
+        let state = State::open(api.clone(), directory.clone()).unwrap();
+        assert!(!state.resolver.borrow().access.enabled);
+        state
+            .set_access(AccessSettings {
+                enabled: true,
+                entries: vec!["api.internal".into()],
+            })
+            .unwrap();
+        state.set_resolver(crate::ResolverSettings::Google).unwrap();
+        let reopened = State::open(api.clone(), directory.clone()).unwrap();
+        assert_eq!(reopened.resolver.borrow().access.entries, ["api.internal"]);
+        let previous = reopened.resolver.borrow().clone();
+        assert!(reopened
+            .set_access(AccessSettings {
+                enabled: true,
+                entries: vec![]
+            })
+            .is_err());
+        assert!(Rc::ptr_eq(&previous, &reopened.resolver.borrow()));
+        reopened.set_access(Default::default()).unwrap();
+        assert!(!Rc::ptr_eq(&previous, &reopened.resolver.borrow()));
+        assert!(
+            !State::open(api, directory.clone())
+                .unwrap()
+                .resolver
+                .borrow()
+                .access
+                .enabled
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolver_choice_persists_and_invalid_updates_preserve_it() {
+        use crate::ResolverSettings;
+        let directory =
+            std::env::temp_dir().join(format!("shim-dns-test-{}", uuid::Uuid::new_v4()));
+        let api: Api = capnp_rpc::new_client(ApiStub);
+        let state = State::open(api.clone(), directory.clone()).unwrap();
+        let active = state.resolver.clone();
+        assert_eq!(active.borrow().settings, ResolverSettings::Cloudflare);
+        let custom = ResolverSettings::Custom {
+            url: "https://dns.example/resolve".into(),
+            address: Some([8, 8, 4, 4].into()),
+        };
+        let previous = active.borrow().clone();
+        state.set_resolver(custom.clone()).unwrap();
+        assert!(!Rc::ptr_eq(&previous, &active.borrow()));
+        assert_eq!(active.borrow().settings, custom);
+        for url in [
+            "http://8.8.8.8/dns-query",
+            "https://127.0.0.1/dns-query",
+            "https://dns.example/dns-query",
+        ] {
+            assert!(state
+                .set_resolver(ResolverSettings::Custom {
+                    url: url.into(),
+                    address: None
+                })
+                .is_err());
+        }
+        let reopened = State::open(api, directory.clone()).unwrap();
+        assert_eq!(reopened.resolver.borrow().settings, custom);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[tokio::test(flavor = "current_thread")]
     async fn legacy_network_is_preserved_but_never_restored_as_plain_tcp() {

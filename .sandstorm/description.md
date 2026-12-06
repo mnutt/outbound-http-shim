@@ -12,8 +12,10 @@ without a native outbound HTTP provider, with compatibility tested on Sandstorm 
 - Stream requests and responses over HTTPS with certificate verification handled
   inside the grain.
 
-An administrator must first grant TCP network access to the connector. The connector
-uses Cloudflare DNS over HTTPS to resolve API hostnames and accepts public IP addresses only. Consumers
+**A Sandstorm administrator must first grant TCP network access to the connector.**
+
+The connector
+resolves API hostnames using DNS over HTTPS (Cloudflare by default, configurable by the grain manager) and accepts only public IP addresses by default. Grain managers can explicitly allow listed non-public destinations, which can expose internal services. Consumers
 must support OutboundHttpSession; this app is not a general browser or HTTP proxy.
 
 This is a development compatibility build. Use an isolated installation and test

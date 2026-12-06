@@ -215,6 +215,40 @@ pub async fn connect_https(
     port: u16,
     config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
 ) -> capnp::Result<tokio_rustls::client::TlsStream<CapabilityIo>> {
+    connect_https_with_resolver(
+        network,
+        host,
+        port,
+        config,
+        &crate::ResolverSettings::default(),
+    )
+    .await
+}
+
+pub async fn connect_https_with_resolver(
+    network: ip_network::Client,
+    host: &str,
+    port: u16,
+    config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+    settings: &crate::ResolverSettings,
+) -> capnp::Result<tokio_rustls::client::TlsStream<CapabilityIo>> {
+    connect_https_with_cached_resolver(
+        network,
+        host,
+        port,
+        config,
+        &crate::Resolver::new(settings.clone()),
+    )
+    .await
+}
+
+pub async fn connect_https_with_cached_resolver(
+    network: ip_network::Client,
+    host: &str,
+    port: u16,
+    config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+    settings: &crate::Resolver,
+) -> capnp::Result<tokio_rustls::client::TlsStream<CapabilityIo>> {
     // url::Url retains brackets on IPv6 literals; TLS expects the bare address.
     let host = host
         .strip_prefix('[')
@@ -222,7 +256,8 @@ pub async fn connect_https(
         .unwrap_or(host);
     let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_owned())
         .map_err(|_| crate::error("invalid TLS hostname"))?;
-    let addresses = crate::resolver::resolve(network.clone(), host, config.clone()).await?;
+    let addresses =
+        crate::resolver::resolve(settings, network.clone(), host, config.clone()).await?;
     for address in addresses {
         if let Ok(io) = CapabilityIo::connect(network.clone(), address, port).await {
             return tokio_rustls::TlsConnector::from(config)

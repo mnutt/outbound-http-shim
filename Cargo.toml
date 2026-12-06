@@ -27,3 +27,5 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 tokio-util = { version = "0.7", features = ["compat", "rt"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+hickory-proto = "0.26.4"
+ipnet = "2"

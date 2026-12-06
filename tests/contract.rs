@@ -209,22 +209,38 @@ impl byte_stream::Server for Upstream {
                     assert_eq!(tls.server_name(), Some("cloudflare-dns.com"));
                     let wire = self.peer.wire.borrow();
                     let request = std::str::from_utf8(&wire).unwrap();
-                    let records = if request.lines().next().unwrap().contains("type=AAAA ") {
-                        self.peer
+                    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+                    use hickory_proto::{
+                        op::{Message, OpCode},
+                        rr::{
+                            rdata::{A, AAAA},
+                            RData, Record, RecordType,
+                        },
+                    };
+                    let path = request.split_whitespace().nth(1).unwrap();
+                    let encoded = path.strip_prefix("/dns-query?dns=").unwrap();
+                    let query =
+                        Message::from_vec(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+                    let question = &query.queries[0];
+                    let data = match question.query_type() {
+                        RecordType::AAAA => self
+                            .peer
                             .aaaa
                             .borrow()
-                            .map(|ip| serde_json::json!({"type":28,"data":ip}))
-                    } else {
-                        assert!(request.lines().next().unwrap().contains("type=A "));
-                        Some(serde_json::json!({"type":1,"data":"93.184.216.34"}))
+                            .map(|ip| RData::AAAA(AAAA(ip.parse().unwrap()))),
+                        RecordType::A => Some(RData::A(A("93.184.216.34".parse().unwrap()))),
+                        _ => panic!("unexpected query type"),
                     };
-                    let body = serde_json::json!({"Status":0,"TC":false,"Answer":records.into_iter().collect::<Vec<_>>()}).to_string();
-                    write!(
-                        tls.writer(),
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
-                        body.len(),
-                        body
-                    )?;
+                    let mut reply = Message::response(0, OpCode::Query);
+                    if let Some(data) = data {
+                        reply
+                            .answers
+                            .push(Record::from_rdata(question.name().clone(), 60, data));
+                    }
+                    reply.queries = query.queries;
+                    let body = reply.to_vec().unwrap();
+                    write!(tls.writer(), "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\n\r\n", body.len())?;
+                    tls.writer().write_all(&body)?;
                 } else {
                     tls.writer().write_all(self.peer.response)?;
                 }
@@ -339,6 +355,7 @@ fn fixture(response: &'static [u8]) -> (outbound::Client, Rc<Grant>, Rc<RefCell<
     let wire = peer.wire.clone();
     let network = capnp_rpc::new_client(Network(peer));
     let grant = Rc::new(Grant {
+        resolver: Rc::default(),
         usage: Some(
             outbound_http_shim::usage::Store::open(
                 std::env::temp_dir().join(format!("shim-usage-{}.json", uuid::Uuid::new_v4())),
@@ -624,8 +641,15 @@ async fn validates_fresh_dns_answers_before_any_target_dial() {
         .run_until(async {
             let peer = peer(b"", true);
             let network: ip_network::Client = capnp_rpc::new_client(Network(peer.clone()));
+            let resolver = outbound_http_shim::Resolver::default();
             let dial = |host| {
-                outbound_http_shim::transport::connect_https(network.clone(), host, 443, test_tls())
+                outbound_http_shim::transport::connect_https_with_cached_resolver(
+                    network.clone(),
+                    host,
+                    443,
+                    test_tls(),
+                    &resolver,
+                )
             };
             dial("example.com").await.unwrap();
             assert_eq!(
@@ -636,6 +660,16 @@ async fn validates_fresh_dns_answers_before_any_target_dial() {
             *peer.aaaa.borrow_mut() = Some("fd00::1");
             assert!(dial("example.com").await.is_err());
             assert_eq!(*peer.dials.borrow(), ["1.1.1.1", "1.1.1.1"]);
+            peer.dials.borrow_mut().clear();
+            *peer.aaaa.borrow_mut() = Some("2606:4700:4700::1111");
+            dial("example.com").await.unwrap();
+            assert_eq!(
+                *peer.dials.borrow(),
+                ["1.1.1.1", "1.1.1.1", "93.184.216.34"]
+            );
+            peer.dials.borrow_mut().clear();
+            dial("example.com").await.unwrap();
+            assert_eq!(*peer.dials.borrow(), ["93.184.216.34"]);
             peer.dials.borrow_mut().clear();
             for host in [
                 "127.0.0.1",

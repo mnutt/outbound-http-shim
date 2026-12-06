@@ -99,11 +99,21 @@ mode metadata fails closed.
   with mode 0600; they are excluded from UI state and persistent object IDs.
   They are separate from grant records and object IDs. A grain backup contains
   them; this is not the native credential store.
-- For DNS endpoints the shim sends A and AAAA queries to Cloudflare DNS over
-  HTTPS at 1.1.1.1 using the granted TCP capability. Cloudflare receives the
-  approved hostname. Each connection checks both answer sets, rejects mixed or
+- For DNS endpoints the shim sends A and AAAA queries over HTTPS using the granted TCP
+  capability. Cloudflare is the default. Grain managers can select Google Public
+  DNS, AdGuard DNS, or a custom DNS-over-HTTPS URL under **Configure DNS**. A custom
+  hostname requires a public bootstrap IP. Custom resolvers must accept DNS wire-format queries over HTTP/1.1. The selected resolver receives the
+  approved hostname. The choice is saved in `/var/shim/dns.json` and applies
+  to subsequent requests from existing connections. The shim caches validated A and AAAA results together for up to 30 seconds,
+  bounded by the shortest DNS TTL. Changing resolvers clears the cache.
+  Each lookup checks both answer sets, rejects mixed or
   special-purpose addresses, and dials a validated numeric IP. IP literals go
   through the same policy. TLS and HTTP retain the approved endpoint identity.
+  Under **Destination access**, a manager can opt into exceptions for exact IPs,
+  CIDR networks, inclusive IP ranges, or exact hostnames. This can expose internal
+  services. Hostname exceptions cover all addresses returned for that hostname.
+  Every non-public answer must match an exception before dialing. Saving access
+  settings clears cached DNS results for subsequent requests.
   Site-specific private routes within public address space require host egress
   rules. Live grain verification and transitive revocation testing remain open.
 - Eight active operations per grain, 16 MiB uploads, 64 MiB responses, 1 MiB upload
