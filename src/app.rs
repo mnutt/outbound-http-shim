@@ -473,6 +473,83 @@ struct Web {
     context: session_context::Client,
     scope: Option<Scope>,
 }
+impl Web {
+    async fn configure_network(&self, input: &serde_json::Value) -> capnp::Result<()> {
+        // Older UI sessions may have requested platform TLS.
+        if input["networkMode"].as_str() != Some("plain_tcp") {
+            return Err(error(
+                "reload the connector and request plain TCP network access",
+            ));
+        }
+        let _setup = self
+            .state
+            .network_setup
+            .try_lock()
+            .map_err(|_| error("network setup already in progress"))?;
+        let generation = self.state.network_generation.get();
+        if self.state.disk.borrow().network_token.is_some() {
+            return Err(error(
+                "network already configured; create a new grain to replace it",
+            ));
+        }
+        let token = input["token"]
+            .as_str()
+            .ok_or_else(|| error("claim token required"))?;
+        let mut claim = self.context.claim_request_request();
+        claim.get().set_request_token(token);
+        claim.get().init_required_permissions(1).set(0, true);
+        let claimed = management_rpc(claim.send().promise).await?;
+        if generation != self.state.network_generation.get() {
+            return Err(error("network setup superseded"));
+        }
+        let cap = claimed.get()?.get_cap();
+        let mut save = self.state.api.save_request();
+        save.get().get_cap().set_as(cap)?;
+        save.get()
+            .init_label()
+            .set_default_text("Shim TCP network (TLS handled in grain)");
+        let token = management_rpc(save.send().promise)
+            .await?
+            .get()?
+            .get_token()?
+            .to_vec();
+        self.state
+            .install_saved_network(token, generation, sync_directory)
+            .await
+    }
+
+    async fn approve_grant(&self, secret: &str) -> capnp::Result<()> {
+        let scope = self
+            .scope
+            .as_ref()
+            .ok_or_else(|| error("Powerbox request session required"))?;
+        let id = self.state.issue_grant(scope.clone(), secret)?;
+        let mut fulfill = self.context.fulfill_request_request();
+        fulfill
+            .get()
+            .get_cap()
+            .set_as_capability(self.state.capability(&id)?.client.hook);
+        fulfill.get().init_required_permissions(1).set(0, true);
+        let result = management_rpc(fulfill.send().promise).await;
+        let enabled = self
+            .state
+            .disk
+            .borrow()
+            .grants
+            .get(&id)
+            .is_some_and(|r| r.enabled);
+        if result.is_err() {
+            if enabled {
+                self.state.revoke(&id)?;
+            }
+            return Err(error("Powerbox fulfillment failed"));
+        }
+        if !enabled {
+            return Err(error("grant revoked during fulfillment"));
+        }
+        Ok(())
+    }
+}
 impl ui_session::Server for Web {}
 fn network_query() -> capnp::Result<String> {
     let mut message = capnp::message::Builder::new_default();
@@ -557,85 +634,10 @@ impl web_session::Server for Web {
                     .map_err(|_| error("invalid DNS provider or bootstrap IP"))?;
                 self.state.set_resolver(settings)?;
             }
-            "network" => {
-                // Reject claims initiated by a stale UI that requested platform TLS.
-                if input["networkMode"].as_str() != Some("plain_tcp") {
-                    return Err(error(
-                        "reload the connector and request plain TCP network access",
-                    ));
-                }
-                let _setup = self
-                    .state
-                    .network_setup
-                    .try_lock()
-                    .map_err(|_| error("network setup already in progress"))?;
-                let generation = self.state.network_generation.get();
-                if self.state.disk.borrow().network_token.is_some() {
-                    return Err(error(
-                        "network already configured; create a new grain to replace it",
-                    ));
-                }
-                let token = input["token"]
-                    .as_str()
-                    .ok_or_else(|| error("claim token required"))?;
-                let mut claim = self.context.claim_request_request();
-                claim.get().set_request_token(token);
-                claim.get().init_required_permissions(1).set(0, true);
-                let claimed = management_rpc(claim.send().promise).await?;
-                if generation != self.state.network_generation.get() {
-                    return Err(error("network setup superseded"));
-                }
-                let cap = claimed.get()?.get_cap();
-                let mut save = self.state.api.save_request();
-                save.get().get_cap().set_as(cap)?;
-                save.get()
-                    .init_label()
-                    .set_default_text("Shim TCP network (TLS handled in grain)");
-                let token = management_rpc(save.send().promise)
-                    .await?
-                    .get()?
-                    .get_token()?
-                    .to_vec();
-                self.state
-                    .install_saved_network(token, generation, sync_directory)
-                    .await?;
-            }
+            "network" => self.configure_network(&input).await?,
             "grant" => {
-                let scope = self
-                    .scope
-                    .as_ref()
-                    .ok_or_else(|| error("Powerbox request session required"))?;
-                let secret = input["secret"].as_str().unwrap_or("");
-                let id = self.state.issue_grant(scope.clone(), secret)?;
-                let mut fulfill = self.context.fulfill_request_request();
-                fulfill
-                    .get()
-                    .get_cap()
-                    .set_as_capability(self.state.capability(&id)?.client.hook);
-                fulfill.get().init_required_permissions(1).set(0, true);
-                if management_rpc(fulfill.send().promise).await.is_err() {
-                    if self
-                        .state
-                        .disk
-                        .borrow()
-                        .grants
-                        .get(&id)
-                        .is_some_and(|r| r.enabled)
-                    {
-                        self.state.revoke(&id)?;
-                    }
-                    return Err(error("Powerbox fulfillment failed"));
-                }
-                if !self
-                    .state
-                    .disk
-                    .borrow()
-                    .grants
-                    .get(&id)
-                    .is_some_and(|r| r.enabled)
-                {
-                    return Err(error("grant revoked during fulfillment"));
-                }
+                self.approve_grant(input["secret"].as_str().unwrap_or(""))
+                    .await?
             }
             "disconnect" => {
                 if self.scope.is_some() {

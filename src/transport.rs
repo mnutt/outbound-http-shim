@@ -215,31 +215,8 @@ pub async fn connect_https(
     port: u16,
     config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
 ) -> capnp::Result<tokio_rustls::client::TlsStream<CapabilityIo>> {
-    connect_https_with_resolver(
-        network,
-        host,
-        port,
-        config,
-        &crate::ResolverSettings::default(),
-    )
-    .await
-}
-
-pub async fn connect_https_with_resolver(
-    network: ip_network::Client,
-    host: &str,
-    port: u16,
-    config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
-    settings: &crate::ResolverSettings,
-) -> capnp::Result<tokio_rustls::client::TlsStream<CapabilityIo>> {
-    connect_https_with_cached_resolver(
-        network,
-        host,
-        port,
-        config,
-        &crate::Resolver::new(settings.clone()),
-    )
-    .await
+    connect_https_with_cached_resolver(network, host, port, config, &crate::Resolver::default())
+        .await
 }
 
 pub async fn connect_https_with_cached_resolver(
