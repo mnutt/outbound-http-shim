@@ -14,8 +14,8 @@ use sandstorm::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -45,6 +45,8 @@ struct Disk {
     #[serde(default)]
     network_mode: NetworkMode,
     grants: BTreeMap<String, Record>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    revoked_ids: BTreeSet<String>,
 }
 fn require_plain_network(disk: &Disk) -> capnp::Result<()> {
     if disk.network_mode != NetworkMode::PlainTcp {
@@ -60,9 +62,24 @@ pub struct State {
     disk: RefCell<Disk>,
     live: RefCell<BTreeMap<String, Rc<Grant>>>,
     limit: Arc<Semaphore>,
-    mutation: tokio::sync::Mutex<()>,
+    network_setup: tokio::sync::Mutex<()>,
+    network_generation: Cell<u64>,
 }
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> capnp::Result<()> {
+    replace_file(path, bytes)?;
+    sync_directory(path.parent().unwrap())
+}
+fn sync_directory(directory: &Path) -> capnp::Result<()> {
+    Ok(std::fs::File::open(directory)?.sync_all()?)
+}
+async fn management_rpc<T>(
+    rpc: impl std::future::Future<Output = capnp::Result<T>>,
+) -> capnp::Result<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(15), rpc)
+        .await
+        .map_err(|_| error("Sandstorm management request timed out"))?
+}
+fn replace_file(path: &Path, bytes: &[u8]) -> capnp::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let temporary = path.with_extension("tmp");
     let mut file = std::fs::OpenOptions::new()
@@ -74,7 +91,6 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> capnp::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::rename(temporary, path)?;
-    std::fs::File::open(path.parent().unwrap())?.sync_all()?;
     Ok(())
 }
 impl State {
@@ -143,7 +159,8 @@ impl State {
             disk: RefCell::new(disk),
             live: RefCell::new(BTreeMap::new()),
             limit: Arc::new(Semaphore::new(8)),
-            mutation: tokio::sync::Mutex::new(()),
+            network_setup: tokio::sync::Mutex::new(()),
+            network_generation: Cell::new(0),
         }))
     }
     fn set_access(&self, access: crate::resolver::AccessSettings) -> capnp::Result<()> {
@@ -180,8 +197,16 @@ impl State {
             return Err(error("configure plain TCP network first"));
         }
         require_plain_network(&disk)?;
+        // Keep the UI history bounded while retaining denied restore responses for old IDs.
         if disk.grants.len() >= 256 {
-            return Err(error("grant limit exceeded"));
+            let retired = disk
+                .grants
+                .iter()
+                .find(|(_, r)| !r.enabled)
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| error("active grant limit exceeded"))?;
+            disk.grants.remove(&retired);
+            disk.revoked_ids.insert(retired);
         }
         scope.validate()?;
         let verb = [
@@ -225,6 +250,8 @@ impl State {
         Ok(())
     }
     async fn disconnect(&self) -> capnp::Result<bool> {
+        self.network_generation
+            .set(self.network_generation.get().wrapping_add(1));
         // Commit local disconnection first: old supervisors may reject drop().
         let mut disk = self.disk.borrow().clone();
         let token = disk.network_token.take();
@@ -239,18 +266,49 @@ impl State {
         }
         self.live.borrow_mut().clear();
         if let Some(token) = token {
-            let mut request = self.api.drop_request();
-            request.get().set_token(&token);
-            if !matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(5), request.send().promise)
-                    .await,
-                Ok(Ok(_))
-            ) {
-                eprintln!("disconnected locally; saved network token cleanup failed");
-                return Ok(false);
-            }
+            return Ok(self.drop_network_token(&token).await);
         }
         Ok(true)
+    }
+    async fn drop_network_token(&self, token: &[u8]) -> bool {
+        let mut request = self.api.drop_request();
+        request.get().set_token(token);
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), request.send().promise).await,
+            Ok(Ok(_))
+        )
+    }
+
+    async fn install_saved_network(
+        &self,
+        token: Vec<u8>,
+        generation: u64,
+        sync: impl FnOnce(&Path) -> capnp::Result<()>,
+    ) -> capnp::Result<()> {
+        let mut disk = self.disk.borrow().clone();
+        let result = if generation != self.network_generation.get() || disk.network_token.is_some()
+        {
+            Err(error("network setup superseded"))
+        } else {
+            disk.network_token = Some(token.clone());
+            disk.network_mode = NetworkMode::PlainTcp;
+            disk.version = 3;
+            replace_file(
+                &self.directory.join("state.json"),
+                &serde_json::to_vec(&disk).unwrap(),
+            )
+        };
+        if let Err(failure) = result {
+            if !self.drop_network_token(&token).await {
+                return Err(error(&format!(
+                    "{failure}; Sandstorm could not remove the unused network token"
+                )));
+            }
+            return Err(failure);
+        }
+        // rename succeeded: the visible file now owns the token, even if directory fsync fails.
+        *self.disk.borrow_mut() = disk;
+        sync(&self.directory)
     }
     fn capability(
         &self,
@@ -385,13 +443,10 @@ impl main_view::Server<capnp::text::Owned> for View {
         mut r: main_view::RestoreResults<capnp::text::Owned>,
     ) -> capnp::Result<()> {
         let id = p.get()?.get_object_id()?.to_str()?;
-        let revoked = self
-            .state
-            .disk
-            .borrow()
-            .grants
-            .get(id)
-            .is_some_and(|grant| !grant.enabled);
+        let disk = self.state.disk.borrow();
+        let revoked = disk.revoked_ids.contains(id)
+            || disk.grants.get(id).is_some_and(|grant| !grant.enabled);
+        drop(disk);
         let session = if revoked {
             capnp_rpc::new_client(crate::session::RevokedSession)
         } else {
@@ -483,7 +538,6 @@ impl web_session::Server for Web {
         if !self.manage {
             return Err(error("connector management permission required"));
         }
-        let _mutation = self.state.mutation.lock().await;
         let p = p.get()?;
         let bytes = p.get_content()?.get_content()?;
         if bytes.len() > 16384 {
@@ -510,6 +564,12 @@ impl web_session::Server for Web {
                         "reload the connector and request plain TCP network access",
                     ));
                 }
+                let _setup = self
+                    .state
+                    .network_setup
+                    .try_lock()
+                    .map_err(|_| error("network setup already in progress"))?;
+                let generation = self.state.network_generation.get();
                 if self.state.disk.borrow().network_token.is_some() {
                     return Err(error(
                         "network already configured; create a new grain to replace it",
@@ -521,19 +581,24 @@ impl web_session::Server for Web {
                 let mut claim = self.context.claim_request_request();
                 claim.get().set_request_token(token);
                 claim.get().init_required_permissions(1).set(0, true);
-                let claimed = claim.send().promise.await?;
+                let claimed = management_rpc(claim.send().promise).await?;
+                if generation != self.state.network_generation.get() {
+                    return Err(error("network setup superseded"));
+                }
                 let cap = claimed.get()?.get_cap();
                 let mut save = self.state.api.save_request();
                 save.get().get_cap().set_as(cap)?;
                 save.get()
                     .init_label()
                     .set_default_text("Shim TCP network (TLS handled in grain)");
-                let token = save.send().promise.await?.get()?.get_token()?.to_vec();
-                let mut disk = self.state.disk.borrow().clone();
-                disk.network_token = Some(token);
-                disk.network_mode = NetworkMode::PlainTcp;
-                disk.version = 3;
-                self.state.commit(disk)?;
+                let token = management_rpc(save.send().promise)
+                    .await?
+                    .get()?
+                    .get_token()?
+                    .to_vec();
+                self.state
+                    .install_saved_network(token, generation, sync_directory)
+                    .await?;
             }
             "grant" => {
                 let scope = self
@@ -548,9 +613,28 @@ impl web_session::Server for Web {
                     .get_cap()
                     .set_as_capability(self.state.capability(&id)?.client.hook);
                 fulfill.get().init_required_permissions(1).set(0, true);
-                if fulfill.send().promise.await.is_err() {
-                    self.state.revoke(&id)?;
+                if management_rpc(fulfill.send().promise).await.is_err() {
+                    if self
+                        .state
+                        .disk
+                        .borrow()
+                        .grants
+                        .get(&id)
+                        .is_some_and(|r| r.enabled)
+                    {
+                        self.state.revoke(&id)?;
+                    }
                     return Err(error("Powerbox fulfillment failed"));
+                }
+                if !self
+                    .state
+                    .disk
+                    .borrow()
+                    .grants
+                    .get(&id)
+                    .is_some_and(|r| r.enabled)
+                {
+                    return Err(error("grant revoked during fulfillment"));
                 }
             }
             "disconnect" => {
@@ -802,6 +886,183 @@ mod tests {
                 assert!(unknown.send().promise.await.is_err());
                 let public = std::fs::read_to_string(directory.join("state.json")).unwrap();
                 assert!(!public.contains("private-key"));
+                std::fs::remove_dir_all(directory).unwrap();
+            })
+            .await;
+    }
+    struct TrackingApi(Rc<RefCell<Vec<Vec<u8>>>>);
+    impl sandstorm_api::Server<capnp::any_pointer::Owned> for TrackingApi {
+        async fn drop(
+            self: Rc<Self>,
+            p: sandstorm_api::DropParams<capnp::any_pointer::Owned>,
+            _: sandstorm_api::DropResults<capnp::any_pointer::Owned>,
+        ) -> capnp::Result<()> {
+            self.0.borrow_mut().push(p.get()?.get_token()?.to_vec());
+            Ok(())
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_network_install_drops_only_tokens_not_committed_by_rename() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory =
+                    std::env::temp_dir().join(format!("shim-token-test-{}", uuid::Uuid::new_v4()));
+                let drops = Rc::new(RefCell::new(Vec::new()));
+                let api: Api = capnp_rpc::new_client(TrackingApi(drops.clone()));
+                let state = State::open(api.clone(), directory.clone()).unwrap();
+                // Block the temporary file before rename.
+                std::fs::create_dir(directory.join("state.tmp")).unwrap();
+                assert!(state
+                    .install_saved_network(vec![1], 0, sync_directory)
+                    .await
+                    .is_err());
+                std::fs::remove_dir(directory.join("state.tmp")).unwrap();
+                assert!(state.disk.borrow().network_token.is_none());
+                assert_eq!(*drops.borrow(), [vec![1]]);
+                // A disconnect supersedes a setup which already sent its save RPC.
+                state.disconnect().await.unwrap();
+                assert!(state
+                    .install_saved_network(vec![2], 0, sync_directory)
+                    .await
+                    .is_err());
+                assert_eq!(*drops.borrow(), [vec![1], vec![2]]);
+                // Fail directory fsync after rename: retain ownership in memory and on reopen.
+                assert!(state
+                    .install_saved_network(vec![3], 1, |_| Err(error("injected fsync failure")))
+                    .await
+                    .is_err());
+                assert_eq!(state.disk.borrow().network_token, Some(vec![3]));
+                let reopened = State::open(api, directory.clone()).unwrap();
+                assert_eq!(reopened.disk.borrow().network_token, Some(vec![3]));
+                assert_eq!(*drops.borrow(), [vec![1], vec![2]]);
+                assert!(reopened.disconnect().await.unwrap());
+                assert_eq!(*drops.borrow(), [vec![1], vec![2], vec![3]]);
+                std::fs::remove_dir_all(directory).unwrap();
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn full_grant_table_reuses_revoked_slots_and_preserves_denied_restore() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory = std::env::temp_dir()
+                    .join(format!("shim-capacity-test-{}", uuid::Uuid::new_v4()));
+                let api: Api = capnp_rpc::new_client(ApiStub);
+                let state = State::open(api.clone(), directory.clone()).unwrap();
+                let mut disk = state.disk.borrow().clone();
+                disk.network_token = Some(vec![1, 2, 3]);
+                for i in 0..256 {
+                    disk.grants.insert(
+                        i.to_string(),
+                        Record {
+                            scope: test_scope(),
+                            enabled: true,
+                            credential: Some("dummy".into()),
+                        },
+                    );
+                }
+                state.commit(disk).unwrap();
+                assert!(state.issue_grant(test_scope(), "new").is_err());
+                state.revoke("17").unwrap();
+                state.issue_grant(test_scope(), "new").unwrap();
+                let reopened = State::open(api, directory.clone()).unwrap();
+                assert_eq!(reopened.disk.borrow().grants.len(), 256);
+                assert!(reopened.disk.borrow().revoked_ids.contains("17"));
+                let view: main_view::Client<capnp::text::Owned> =
+                    capnp_rpc::new_client(View { state: reopened });
+                let mut restore = view.restore_request();
+                restore.get().set_object_id("17").unwrap();
+                let result = restore.send().promise.await.unwrap();
+                let session: outbound::Client =
+                    result.get().unwrap().get_cap().get_as_capability().unwrap();
+                assert!(session
+                    .request_request()
+                    .send()
+                    .promise
+                    .await
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("Grant revoked"));
+                std::fs::remove_dir_all(directory).unwrap();
+            })
+            .await;
+    }
+
+    struct StalledContext(Rc<tokio::sync::Notify>);
+    impl session_context::Server for StalledContext {
+        async fn claim_request(
+            self: Rc<Self>,
+            _: session_context::ClaimRequestParams,
+            _: session_context::ClaimRequestResults,
+        ) -> capnp::Result<()> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+        async fn fulfill_request(
+            self: Rc<Self>,
+            _: session_context::FulfillRequestParams,
+            _: session_context::FulfillRequestResults,
+        ) -> capnp::Result<()> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    async fn post_for_test(web: web_session::Client, path: &str, body: &[u8]) -> capnp::Result<()> {
+        let mut req = web.post_request();
+        req.get().set_path(path);
+        req.get().init_content().set_content(body);
+        req.send().promise.await?;
+        Ok(())
+    }
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stalled_management_rpcs_allow_disconnect_and_time_out() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory =
+                    std::env::temp_dir().join(format!("shim-stall-test-{}", uuid::Uuid::new_v4()));
+                let state = State::open(capnp_rpc::new_client(ApiStub), directory.clone()).unwrap();
+                let entered = Rc::new(tokio::sync::Notify::new());
+                let context: session_context::Client =
+                    capnp_rpc::new_client(StalledContext(entered.clone()));
+                let web = |scope| -> web_session::Client {
+                    capnp_rpc::new_client(Web {
+                        state: state.clone(),
+                        context: context.clone(),
+                        manage: true,
+                        scope,
+                    })
+                };
+                let setup = tokio::task::spawn_local(post_for_test(
+                    web(None),
+                    "network",
+                    br#"{"networkMode":"plain_tcp","token":"claim"}"#,
+                ));
+                entered.notified().await;
+                post_for_test(web(None), "disconnect", b"{}").await.unwrap();
+                assert!(!setup.is_finished());
+                assert!(setup
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("timed out"));
+                let mut disk = state.disk.borrow().clone();
+                disk.network_token = Some(vec![1, 2, 3]);
+                state.commit(disk).unwrap();
+                let grant = tokio::task::spawn_local(post_for_test(
+                    web(Some(test_scope())),
+                    "grant",
+                    br#"{"secret":"dummy"}"#,
+                ));
+                entered.notified().await;
+                let id = state.disk.borrow().grants.keys().next().unwrap().clone();
+                let revoke = serde_json::to_vec(&serde_json::json!({"id":id})).unwrap();
+                post_for_test(web(None), "revoke", &revoke).await.unwrap();
+                assert!(!grant.is_finished());
+                assert!(grant.await.unwrap().is_err());
+                assert!(state.capability(&id).is_err());
                 std::fs::remove_dir_all(directory).unwrap();
             })
             .await;

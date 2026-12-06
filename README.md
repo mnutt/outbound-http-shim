@@ -118,7 +118,7 @@ mode metadata fails closed.
   rules. Live grain verification and transitive revocation testing remain open.
 - Eight active operations per grain, 16 MiB uploads, 64 MiB responses, 1 MiB upload
   RPC chunks, 64 KiB response/network chunks, a one-chunk upload queue,
-  64 request headers/32 KiB header data, 256 grant records. HTTP header
+  64 request headers/32 KiB header data, 256 active grants. When the table is full, a new grant can replace a revoked row. The shim retains the revoked ID so that restoring an old connection still reports revocation. HTTP header
   parsing is bounded to 64 KiB. Connection/header/idle deadlines are 20/30/30
   seconds; the overall request deadline is five minutes (including SSE).
 - Streaming upload `done()` waits for the final HTTP framing to flush through
