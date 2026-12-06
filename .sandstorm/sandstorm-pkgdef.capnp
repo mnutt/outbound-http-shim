@@ -19,8 +19,8 @@ const command :Spk.Manifest.Command = (
 const appId :Text = "5ag1rj66rdy7s2s8jjja94tgdktr1ff7dwwmymw5g42pep7fq4kh";
 const appManifest :Spk.Manifest = (
     appTitle = (defaultText = "Outbound HTTP shim"),
-    appVersion = 4,
-    appMarketingVersion = (defaultText = "0.1.0-rc.1"),
+    appVersion = 5,
+    appMarketingVersion = (defaultText = "0.1.0"),
     metadata = Listing.metadata,
     actions = [(title = (defaultText = "New connector"), command = .command)],
     continueCommand = .command,

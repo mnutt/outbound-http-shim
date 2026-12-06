@@ -325,3 +325,22 @@ connector was disconnected afterward.
 
 This exercised the two steps explicitly. Automatic orchestration in the new
 revocation UI and cancellation during a live response were not tested here.
+
+### Installed connector: private-IP allowlist round trip — 2026-12-06
+
+On local Sandstorm, a fresh Conversation Gateway grain used the same approved
+connection and dummy credential for three model-list requests. The HTTPS
+fixture listened on 127.0.0.1 at an OS-assigned port. Its URL used
+`shim-check.localhost.direct` and a publicly trusted development certificate.
+The installed connector used its default DNS provider and ordinary TLS verification.
+
+| Destination access saved in the grain UI | Gateway result | Listener TCP connections | Listener HTTP requests |
+| --- | --- | ---: | ---: |
+| Default (only public IPs) | HTTP 500 | 0 | 0 |
+| Enable exceptions and enter only `127.0.0.1` | HTTP 200, model `allowlist-canary` | 1 | 1 |
+| Disable exceptions again | HTTP 500 | 0 | 0 |
+
+The connector's request counter advanced once per probe. The fixture received
+one `GET /v1/models` in total. Removing the exception took effect on the next
+request without restarting the grain or reconnecting the consumer. The test
+connector was disconnected and the listener stopped afterward.

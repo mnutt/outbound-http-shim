@@ -1,6 +1,6 @@
 Connect Sandstorm apps to HTTPS APIs through a dedicated connector grain.
-Outbound HTTP shim provides the OutboundHttpSession capability on installations
-without a native outbound HTTP provider, with compatibility tested on Sandstorm v310.
+Outbound HTTP shim provides the [OutboundHttpSession capability](https://github.com/mnutt/outbound-http-shim/blob/86e81430e1a35864d9b6a40b4433afd00cf9d8ae/vendor/sandstorm/schema/outbound-http-session.capnp) on installations
+without a native outbound HTTP provider.
 
 - Approve the destination and HTTP methods requested by each app through Powerbox.
 - Enter a separate bearer token or API key for each connection, or approve an API
@@ -15,9 +15,6 @@ without a native outbound HTTP provider, with compatibility tested on Sandstorm 
 **A Sandstorm administrator must first grant TCP network access to the connector.**
 
 The connector
-resolves API hostnames using DNS over HTTPS (Cloudflare by default, configurable by the grain manager) and accepts only public IP addresses by default. Grain managers can explicitly allow listed non-public destinations, which can expose internal services. Consumers
-must support OutboundHttpSession; this app is not a general browser or HTTP proxy.
+resolves API hostnames using DNS over HTTPS (Cloudflare by default, configurable by the grain manager) and accepts only public IP addresses by default. Grain managers can explicitly allow listed non-public destinations, which can expose internal services.
 
-This is a development compatibility build. Use an isolated installation and test
-credentials while destination-address policy and older-server lifecycle behavior
-are being verified. Local revocation does not invalidate an API key at its provider.
+Local revocation does not invalidate an API key at its provider.

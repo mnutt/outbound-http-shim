@@ -1,24 +1,8 @@
 @0xe7940b0ea966c745;
 using Spk = import "/sandstorm/package.capnp";
 const metadata :Spk.Metadata = (
-  icons = (
-    appGrid = (png = (
-      dpi1x = embed "assets/outbound-http-shim-icon-128.png",
-      dpi2x = embed "assets/outbound-http-shim-icon-256.png",
-    )),
-    grain = (png = (
-      dpi1x = embed "assets/outbound-http-shim-icon-24.png",
-      dpi2x = embed "assets/outbound-http-shim-icon-48.png",
-    )),
-    market = (png = (
-      dpi1x = embed "assets/outbound-http-shim-icon-150.png",
-      dpi2x = embed "assets/outbound-http-shim-icon-300.png",
-    )),
-    marketBig = (png = (
-      dpi1x = embed "assets/outbound-http-shim-icon-300.png",
-      dpi2x = embed "assets/outbound-http-shim-icon-600.png",
-    )),
-  ),
+  # Grain and market views inherit the scalable app-grid artwork.
+  icons = (appGrid = (svg = embed "../public/icon.svg")),
   website = "https://github.com/mnutt/outbound-http-shim",
   codeUrl = "https://github.com/mnutt/outbound-http-shim",
   author = (
@@ -32,7 +16,7 @@ const metadata :Spk.Metadata = (
   description = (defaultText = embed "description.md"),
   changeLog = (defaultText = embed "changelog.md"),
   screenshots = [(
-    width = 965, height = 512,
+    width = 1280, height = 800,
     png = embed "assets/outbound-http-shim-connections-screenshot.png",
   )],
 );
