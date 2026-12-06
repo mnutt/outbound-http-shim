@@ -446,6 +446,14 @@ impl web_session::Server for Web {
                 "text/html; charset=utf-8",
                 include_bytes!("../public/index.html").to_vec(),
             ),
+            "icon.svg" => (
+                "image/svg+xml",
+                include_bytes!("../public/icon.svg").to_vec(),
+            ),
+            "app.css" => (
+                "text/css; charset=utf-8",
+                include_bytes!("../public/app.css").to_vec(),
+            ),
             "app.js" => (
                 "text/javascript; charset=utf-8",
                 include_bytes!("../public/app.js").to_vec(),

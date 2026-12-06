@@ -1,27 +1,190 @@
-<!doctype html><meta charset="utf-8"><title>Outbound HTTP shim</title>
-<style>
-body{font:16px system-ui;max-width:42rem;margin:0 auto;padding:1.5rem;color:#252525}h1{font-size:1.4rem;margin-top:0}h2{font-size:1.15rem}button,input{font:inherit;padding:.6rem .8rem}button{cursor:pointer}input{display:block;box-sizing:border-box;width:100%;margin-top:.4rem}p{line-height:1.5}.scope{display:flex;gap:1rem;padding:1rem;background:#f4f4f4;border-radius:4px;margin:1rem 0;align-items:center}.methods{font:600 .85rem monospace;white-space:pre-line}.endpoint{overflow-wrap:anywhere}.muted{font-size:.9rem;color:#555}code{overflow-wrap:anywhere}li{margin:1rem 0}li button{margin-left:1rem}#grant{margin-top:.75rem}#error{color:#a12020;white-space:pre-wrap}
-</style>
-<style>
-body:has(#connections:not([hidden])){max-width:72rem}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.9rem;text-align:left}th,td{padding:.8rem .6rem;border-bottom:1px solid #ddd;vertical-align:top}th{white-space:nowrap}td:first-child{min-width:14rem;overflow-wrap:anywhere}td:not(:first-child){white-space:nowrap}td small{display:block;color:#666;margin-top:.3rem}td button{font-size:.85rem;padding:.3rem .5rem}
-</style>
-<section id="management" hidden>
-<h1>Outbound HTTP shim</h1>
-<p class="muted">Development build for Sandstorm v310. Use an isolated installation and test credentials. Cloudflare DNS resolves approved API hostnames. Connections require public IP addresses.</p>
-<p class="muted">Each connection has its own credential. Revoking it forgets that credential here; it does not invalidate the key at the provider.</p>
-</section>
-<p id="status" hidden></p><button id="network" hidden>Request TCP network access (administrator)</button>
-<button id="disconnect" hidden title="Disconnect network access and revoke all connections">Disconnect</button>
-<p id="notice" role="status"></p>
-<form id="approval" hidden>
-<h1>Connect to API</h1>
-<div class="scope"><span id="methods" class="methods"></span><span id="endpoint" class="endpoint"></span></div>
-<label id="credential" hidden><span id="credential-label">API key</span><input id="secret" type="password" autocomplete="off"></label>
-<p id="auth-note" class="muted"></p>
-<button id="grant" type="submit">Connect</button>
-</form>
-<section id="connections" hidden><h2>Connections</h2>
-<p id="empty-grants" hidden>No connections yet.</p>
-<div id="grant-table" class="table-scroll" hidden><table><thead><tr><th>Endpoint / connection</th><th>Methods</th><th>Status</th><th>Requests</th><th>Last request</th><th>Uploaded</th><th>Downloaded</th><th>Action</th></tr></thead><tbody id="grants"></tbody></table></div>
-</section>
-<p id="error" role="alert"></p><script src="app.js"></script>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Outbound HTTP shim</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="brand"><h1>Outbound HTTP shim</h1></header>
+    <main>
+      <p id="state-error" role="alert"></p>
+      <div class="overview">
+        <section
+          id="status"
+          class="panel"
+          hidden
+          aria-labelledby="network-heading"
+        >
+          <h2 id="network-heading">Network connection</h2>
+          <strong id="network-state"></strong>
+          <p id="network-detail"></p>
+          <button id="network" class="primary-action" hidden>
+            Request TCP Network Access (Administrator)
+          </button>
+          <button
+            id="disconnect"
+            hidden
+            title="Disconnect network access and revoke all connections"
+          >
+            Disconnect
+          </button>
+        </section>
+        <section
+          id="management"
+          class="panel"
+          hidden
+          aria-labelledby="config-heading"
+        >
+          <h2 id="config-heading">Configuration</h2>
+          <div class="config-row">
+            <span id="dns-summary"></span
+            ><button id="dns-open" hidden aria-label="Configure DNS">
+              Configure
+            </button>
+          </div>
+          <div class="config-row">
+            <span id="access-summary"></span
+            ><button
+              id="access-open"
+              hidden
+              aria-label="Configure destination access"
+            >
+              Configure
+            </button>
+          </div>
+          <dialog id="access-dialog" aria-labelledby="access-title">
+            <form id="access-form">
+              <h2 id="access-title">Destination access</h2>
+              <label
+                ><input
+                  id="access-enabled"
+                  type="checkbox"
+                  aria-describedby="access-warning"
+                />
+                Allow connections to listed non-public destinations</label
+              >
+              <p id="access-warning">
+                <strong>This can expose internal services.</strong> Apps with an
+                approved connection could reach services on the Sandstorm server
+                or its private network. These exceptions apply across this
+                grain.
+              </p>
+              <fieldset id="access-list" hidden disabled>
+                <legend>Allowed destinations</legend>
+                <label
+                  >IPs, IP ranges, or exact hostnames<textarea
+                    id="access-entries"
+                    rows="5"
+                    required
+                    aria-describedby="access-help"
+                    placeholder="10.0.0.7&#10;10.2.0.0/24&#10;api.internal.example"
+                  ></textarea>
+                </label>
+                <small id="access-help"
+                  >Separate entries with commas or new lines. Ranges can use
+                  CIDR or start-end notation. A listed hostname allows any IP it
+                  resolves to. The configured DNS provider receives hostname
+                  lookups.</small
+                >
+              </fieldset>
+              <p role="alert" id="access-error"></p>
+              <button id="access-save" class="primary-action">Save</button>
+              <button type="button" id="access-cancel">Cancel</button>
+            </form>
+          </dialog>
+          <dialog id="dns-dialog" aria-labelledby="dns-title">
+            <form id="dns-form">
+              <h2 id="dns-title">DNS settings</h2>
+              <p>
+                The selected resolver receives API hostnames for all connections
+                in this grain.
+              </p>
+              <label
+                >DNS provider
+                <select id="dns-provider">
+                  <option value="cloudflare">Cloudflare (default)</option>
+                  <option value="google">Google Public DNS</option>
+                  <option value="adguard">AdGuard DNS</option>
+                  <option value="custom">Custom</option>
+                </select></label
+              >
+              <fieldset id="dns-custom" hidden disabled>
+                <legend>Custom DNS over HTTPS</legend>
+                <label
+                  >Resolver URL<input
+                    type="url"
+                    id="dns-url"
+                    placeholder="https://resolver.example/dns-query"
+                    required
+                /></label>
+                <label
+                  >Public bootstrap IP<input
+                    id="dns-address"
+                    aria-describedby="dns-help"
+                /></label>
+                <small id="dns-help"
+                  >Required when the URL contains a hostname. The resolver must
+                  support DNS over HTTPS with HTTP/1.1.</small
+                >
+              </fieldset>
+              <p role="alert" id="dns-error"></p>
+              <button id="dns-save" class="primary-action">Save</button>
+              <button type="button" id="dns-cancel">Cancel</button>
+            </form>
+          </dialog>
+        </section>
+      </div>
+      <p id="notice" role="status"></p>
+      <form id="approval" hidden>
+        <h2>Connect to API</h2>
+        <div class="scope">
+          <span id="methods" class="methods"></span
+          ><span id="endpoint" class="endpoint"></span>
+        </div>
+        <label id="credential" hidden
+          ><span id="credential-label">API key</span
+          ><input id="secret" type="password" autocomplete="off"
+        /></label>
+        <p id="auth-note" class="muted"></p>
+        <button id="grant" type="submit">Connect</button>
+      </form>
+      <section id="connections" class="panel" hidden>
+        <div class="connections-heading">
+          <h2>Connections</h2>
+          <button type="button" id="refresh-connections" aria-label="Refresh connections" title="Refresh connections">
+            <span aria-hidden="true">↻</span>
+          </button>
+        </div>
+        <p id="empty-grants" hidden>No connections yet.</p>
+        <div
+          id="grant-table"
+          class="table-scroll"
+          tabindex="0"
+          role="region"
+          aria-label="Connection activity"
+          hidden
+        >
+          <table aria-label="Connections">
+            <thead>
+              <tr>
+                <th>Endpoint / connection</th>
+                <th>Methods</th>
+                <th>Status</th>
+                <th>Requests</th>
+                <th>Last request</th>
+                <th>Uploaded</th>
+                <th>Downloaded</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="grants"></tbody>
+          </table>
+        </div>
+      </section>
+      <p id="error" role="alert"></p>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

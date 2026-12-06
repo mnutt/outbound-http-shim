@@ -1,0 +1,266 @@
+body {
+  font: 16px system-ui;
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 0 clamp(1rem, 3vw, 2.25rem) clamp(1rem, 3vw, 2.25rem);
+  color: #242e30;
+}
+h1 {
+  font-size: 1.4rem;
+  margin-top: 0;
+}
+h2 {
+  font-size: 1.15rem;
+}
+button,
+input {
+  font: inherit;
+  padding: 0.6rem 0.8rem;
+}
+button {
+  cursor: pointer;
+}
+input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.4rem;
+}
+p {
+  line-height: 1.5;
+}
+.scope {
+  display: flex;
+  gap: 1rem;
+  padding: 1rem;
+  background: #f4f4f4;
+  border-radius: 0;
+  margin: 1rem 0;
+  align-items: center;
+}
+.methods {
+  font: 600 0.85rem monospace;
+  white-space: pre-line;
+}
+.endpoint {
+  overflow-wrap: anywhere;
+}
+.muted {
+  font-size: 0.9rem;
+  color: #555;
+}
+#grant {
+  margin-top: 0.75rem;
+}
+#error {
+  white-space: pre-wrap;
+}
+dialog {
+  box-sizing: border-box;
+  width: min(31rem, calc(100% - 2rem));
+  border: 1px solid #aaa;
+  border-radius: 0;
+  padding: 1.4rem;
+}
+dialog::backdrop {
+  background: #0006;
+}
+dialog select {
+  font: inherit;
+  padding: 0.4rem;
+}
+dialog fieldset {
+  min-width: 0;
+  margin: 1rem 0;
+}
+dialog fieldset label {
+  display: block;
+  margin: 0.7rem 0;
+}
+#access-enabled {
+  display: inline;
+  width: auto;
+}
+textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0.5rem 0;
+  font: inherit;
+}
+#access-error,
+#dns-error {
+  color: #a12020;
+}
+
+body:has(#connections:not([hidden])) {
+  max-width: 72rem;
+}
+.table-scroll {
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  text-align: left;
+}
+th,
+td {
+  padding: 0.8rem 0.6rem;
+  border-bottom: 1px solid #ddd;
+  vertical-align: top;
+}
+th {
+  white-space: nowrap;
+}
+td:first-child {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
+td:not(:first-child) {
+  white-space: nowrap;
+}
+td small {
+  display: block;
+  color: #666;
+  margin-top: 0.3rem;
+}
+td button {
+  font-size: 0.85rem;
+  padding: 0.3rem 0.5rem;
+}
+html {
+  min-height: 100%;
+  background: #000 url('icon.svg') right bottom / 25% auto no-repeat;
+  color-scheme: light;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  margin: 1.25rem 0;
+}
+.brand h1 {
+  background: #000;
+  color: #fff;
+  margin: 0;
+  font-size: 1.6rem;
+  letter-spacing: -0.025em;
+}
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1rem;
+}
+.overview:has(#management[hidden]),
+.overview:has(#status[hidden]) {
+  grid-template-columns: 1fr;
+}
+.panel {
+  background: #fffefa;
+  border: 1px solid #d8d9d1;
+  border-radius: 0;
+  padding: 1.25rem;
+}
+.panel h2 {
+  margin: 0 0 0.85rem;
+}
+.config-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.config-row + .config-row {
+  border-top: 1px solid #d8d9d1;
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+}
+.config-row span {
+  overflow-wrap: anywhere;
+}
+.primary-action {
+  background: #0ba09b;
+  color: white;
+  border-color: #087c78;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+.primary-action:hover {
+  background: #087c78;
+}
+button {
+  border: 1px solid #b7bdb7;
+  border-radius: 0;
+  background: white;
+  color: #243133;
+}
+button:hover {
+  background: #f0f2ed;
+}
+:focus-visible {
+  outline: 3px solid #376880;
+  outline-offset: 2px;
+}
+#network-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.2rem;
+}
+#status[data-state='connected'] {
+  background: #eff8f0;
+  border-color: #a7c9b0;
+}
+#status[data-state='connected'] #network-state {
+  color: #19643e;
+}
+#status[data-state='legacy'] #network-state {
+  color: #8b4b0e;
+}
+#network-detail {
+  margin: 0.5rem 0 1rem;
+}
+#notice:empty,
+#error:empty,
+#state-error:empty {
+  margin: 0;
+}
+#auth-note {
+  color: #bbb;
+}
+#notice,
+#approval {
+  color: #fff;
+}
+#approval .scope {
+  color: #242e30;
+}
+#error,
+#state-error {
+  color: #ff9898;
+}
+.connections-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: .85rem;
+}
+.connections-heading h2 { margin: 0; }
+#refresh-connections {
+  padding: .25rem .5rem;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+#refresh-connections:disabled { opacity: .55; }
+#connections {
+  margin-top: 1rem;
+  margin-bottom: clamp(4rem, 12vh, 10rem);
+}
+@media (max-width: 40rem) {
+  .overview {
+    grid-template-columns: 1fr;
+  }
+}
